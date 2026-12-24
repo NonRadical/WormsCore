@@ -1,0 +1,283 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 40e46b2..ee56814 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -756,6 +756,8 @@ name = "wk-lua"
+ version = "0.1.0"
+ dependencies = [
+  "engine",
++ "lua-host",
++ "mlua",
+  "windows-sys 0.59.0",
+ ]
+ 
+diff --git a/crates/engine/src/apply.rs b/crates/engine/src/apply.rs
+index a0df2d8..ea08444 100644
+--- a/crates/engine/src/apply.rs
++++ b/crates/engine/src/apply.rs
+@@ -167,6 +167,9 @@ pub fn on_gfx_ready(world: *mut u8, display: *mut u8) {
+             return;
+         }
+     };
++    for line in &scripts.not_run {
++        log_error(line);
++    }
+     // wa.log writes straight to the log now, so re-printing the load-time
+     // transcript here would duplicate every line.
+     for skip in &scripts.resolved.skipped {
+diff --git a/crates/lua-host/src/lib.rs b/crates/lua-host/src/lib.rs
+index 1b4db12..6cc5be0 100644
+--- a/crates/lua-host/src/lib.rs
++++ b/crates/lua-host/src/lib.rs
+@@ -11,6 +11,7 @@ mod api;
+ mod bundles;
+ mod dispatch;
+ mod modules;
++mod native;
+ mod perf;
+ mod sandbox;
+ mod float_env;
+@@ -18,6 +19,7 @@ mod sim_context;
+ mod spawn;
+ 
+ pub use bundles::ComponentPlan;
++pub use native::register_native;
+ pub use grants::{bind_grant_native, queue_weapon_grant, flush_weapon_grants, GrantNative, GrantOrigin, GrantItem, WeaponGrant, WeaponVisual};
+ pub use perf::{perf_flags, take_lua_breakdown, take_lua_spikes, take_lua_time, LuaBreakdown, PerfFlags, Spike};
+ pub use actor::{
+@@ -62,6 +64,8 @@ pub struct MatchScripts {
+     pub lua: Lua,
+     pub resolved: ResolveResult,
+     pub logs: Vec<String>,
++    /// Packs that were not run, each with the reason (an unmet `[requires]`).
++    pub not_run: Vec<String>,
+ }
+ 
+ pub fn run_mods(mods: &[LoadedMod]) -> Result<MatchScripts, String> {
+@@ -74,10 +78,16 @@ pub fn run_match(mods: &[LoadedMod], plan: Option<&ComponentPlan>) -> Result<Mat
+     grants::reset();
+     perf::reset();
+     let lua = sandbox::new_lua()?;
++    native::open_all(&lua)?;
+     let logs = Rc::new(RefCell::new(Vec::new()));
+     let claims = Rc::new(RefCell::new(Vec::new()));
++    let mut not_run = Vec::new();
+ 
+     for pack in mods {
++        if let Some(why) = native::unmet(&pack.manifest.requires.native) {
++            not_run.push(format!("{}: {why}; the pack was not run", pack.manifest.id));
++            continue;
++        }
+         let ctx = BindContext {
+             mod_id: pack.manifest.id.clone(),
+             root: pack.root.clone(),
+@@ -110,6 +120,7 @@ pub fn run_match(mods: &[LoadedMod], plan: Option<&ComponentPlan>) -> Result<Mat
+         lua,
+         resolved,
+         logs: log_lines,
++        not_run,
+     })
+ }
+ 
+diff --git a/crates/weapons/src/lib.rs b/crates/weapons/src/lib.rs
+index f104a62..6dc7d36 100644
+--- a/crates/weapons/src/lib.rs
++++ b/crates/weapons/src/lib.rs
+@@ -87,6 +87,19 @@ pub struct ModManifest {
+     /// verbs instead). Every call is logged.
+     #[serde(default)]
+     pub debug_worm_state: bool,
++    /// What the pack cannot run without.
++    #[serde(default)]
++    pub requires: Requires,
++}
++
++/// `[requires]` in `mod.toml`.
++#[derive(Debug, Clone, Default, Deserialize)]
++pub struct Requires {
++    /// Native modules by name, each with the lowest API version that will do:
++    /// `native = { wkAI = 1 }`. A pack whose modules are missing or older is
++    /// not run.
++    #[serde(default)]
++    pub native: std::collections::BTreeMap<String, u32>,
+ }
+ 
+ fn default_version() -> String {
+diff --git a/crates/wk-lua/Cargo.toml b/crates/wk-lua/Cargo.toml
+index 6d8b672..da23c54 100644
+--- a/crates/wk-lua/Cargo.toml
++++ b/crates/wk-lua/Cargo.toml
+@@ -13,4 +13,6 @@ sync-diagnostics = ["engine/sync-diagnostics"]
+ 
+ [dependencies]
+ engine = { path = "../engine" }
++lua-host = { path = "../lua-host" }
++mlua = { workspace = true }
+ windows-sys = { workspace = true }
+diff --git a/crates/wk-lua/src/lib.rs b/crates/wk-lua/src/lib.rs
+index c7f023e..6c72a34 100644
+--- a/crates/wk-lua/src/lib.rs
++++ b/crates/wk-lua/src/lib.rs
+@@ -22,3 +22,22 @@ pub unsafe extern "system" fn DllMain(
+         _ => 1,
+     }
+ }
++
++/// Lets a sibling WormKit module add its own globals to each match's Lua:
++/// `open` is called on every new interpreter, before the packs run. The Lua C
++/// API it needs is exported by this DLL (`build.rs`). Packs ask for the module
++/// by `name` and a lowest `api_version` in `mod.toml` (`[requires] native`).
++/// Returns 1, or 0 for a null argument.
++#[no_mangle]
++pub unsafe extern "C" fn wkLua_RegisterNative(
++    name: *const core::ffi::c_char,
++    api_version: u32,
++    open: Option<mlua::ffi::lua_CFunction>,
++) -> i32 {
++    let (false, Some(open)) = (name.is_null(), open) else {
++        return 0;
++    };
++    let name = core::ffi::CStr::from_ptr(name).to_string_lossy();
++    lua_host::register_native(&name, api_version, open);
++    1
++}
+diff --git a/crates/lua-host/src/native.rs b/crates/lua-host/src/native.rs
+new file mode 100644
+index 0000000..77be724
+--- /dev/null
++++ b/crates/lua-host/src/native.rs
+@@ -0,0 +1,85 @@
++//! Native modules: a sibling DLL can add its own globals to each match's Lua.
++//!
++//! The DLL registers an opener once (`wkLua_RegisterNative`, exported by
++//! `wkLua.dll`) under a name and an API version; every match's interpreter
++//! then calls it right after the sandbox is built, before any pack runs. The
++//! opener is an ordinary `lua_CFunction`, as a `luaopen_*` is, and uses the
++//! Lua C API that `wkLua.dll` exports.
++//!
++//! A pack names the modules it needs in `mod.toml`:
++//! `[requires] native = { wkAI = 1 }`. The number is the lowest API version
++//! that will do; the module raises its version when it changes in a way old
++//! packs cannot use. A pack with an unmet requirement is not run.
++//!
++//! What a native module does is its own business: lockstep is only kept if it
++//! answers the same on every peer.
++
++use mlua::{ffi, Lua};
++use std::collections::BTreeMap;
++use std::sync::Mutex;
++
++struct Native {
++    name: String,
++    version: u32,
++    open: ffi::lua_CFunction,
++}
++
++static NATIVES: Mutex<Vec<Native>> = Mutex::new(Vec::new());
++
++/// Add a module. A second registration under the same name replaces the first.
++pub fn register_native(name: &str, version: u32, open: ffi::lua_CFunction) {
++    if let Ok(mut natives) = NATIVES.lock() {
++        natives.retain(|n| n.name != name);
++        natives.push(Native { name: name.to_string(), version, open });
++    }
++}
++
++/// Run every opener on a fresh interpreter. A failing opener fails the match's
++/// scripts with its name, as a failing pack entry does.
++pub(crate) fn open_all(lua: &Lua) -> Result<(), String> {
++    let openers: Vec<(String, ffi::lua_CFunction)> = NATIVES
++        .lock()
++        .map(|natives| natives.iter().map(|n| (n.name.clone(), n.open)).collect())
++        .unwrap_or_default();
++    for (name, open) in openers {
++        let f = unsafe { lua.create_c_function(open) }.map_err(|e| format!("native {name}: {e}"))?;
++        f.call::<()>(()).map_err(|e| format!("native {name}: {e}"))?;
++    }
++    Ok(())
++}
++
++/// Why a pack's `[requires] native` cannot be met, or `None` when it can.
++pub(crate) fn unmet(required: &BTreeMap<String, u32>) -> Option<String> {
++    let natives = NATIVES.lock().ok()?;
++    let mut missing = Vec::new();
++    for (name, need) in required {
++        match natives.iter().find(|n| &n.name == name) {
++            None => missing.push(format!("native module {name} is not loaded")),
++            Some(n) if n.version < *need => missing.push(format!(
++                "native module {name} is version {}, version {need} or newer is needed",
++                n.version
++            )),
++            Some(_) => {}
++        }
++    }
++    if missing.is_empty() { None } else { Some(missing.join("; ")) }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    unsafe extern "C-unwind" fn open_nothing(_: *mut ffi::lua_State) -> std::ffi::c_int {
++        0
++    }
++
++    #[test]
++    fn a_requirement_is_met_by_the_same_or_a_newer_version() {
++        register_native("test_native_a", 2, open_nothing);
++        let need = |name: &str, version| BTreeMap::from([(name.to_string(), version)]);
++        assert_eq!(unmet(&need("test_native_a", 1)), None);
++        assert_eq!(unmet(&need("test_native_a", 2)), None);
++        assert!(unmet(&need("test_native_a", 3)).unwrap().contains("version 2"));
++        assert!(unmet(&need("test_native_absent", 1)).unwrap().contains("not loaded"));
++    }
++}
+diff --git a/crates/wk-lua/build.rs b/crates/wk-lua/build.rs
+new file mode 100644
+index 0000000..f1dd872
+--- /dev/null
++++ b/crates/wk-lua/build.rs
+@@ -0,0 +1,43 @@
++//! Exports the Lua C API from `wkLua.dll`, so a native module registered with
++//! `wkLua_RegisterNative` works on the interpreter this DLL owns instead of a
++//! Lua of its own. Creating and closing states and the file loaders stay out.
++
++const LUA_API: &[&str] = &[
++    "lua_newthread", "lua_closethread", "lua_resetthread", "lua_atpanic", "lua_version",
++    "lua_absindex", "lua_gettop", "lua_settop", "lua_pushvalue", "lua_rotate", "lua_copy",
++    "lua_checkstack", "lua_xmove", "lua_isnumber", "lua_isstring", "lua_iscfunction",
++    "lua_isinteger", "lua_isuserdata", "lua_type", "lua_typename", "lua_tonumberx",
++    "lua_tointegerx", "lua_toboolean", "lua_tolstring", "lua_rawlen", "lua_tocfunction",
++    "lua_touserdata", "lua_tothread", "lua_topointer", "lua_arith", "lua_rawequal", "lua_compare",
++    "lua_pushnil", "lua_pushnumber", "lua_pushinteger", "lua_pushlstring", "lua_pushstring",
++    "lua_pushvfstring", "lua_pushfstring", "lua_pushcclosure", "lua_pushboolean",
++    "lua_pushlightuserdata", "lua_pushthread", "lua_getglobal", "lua_gettable", "lua_getfield",
++    "lua_geti", "lua_rawget", "lua_rawgeti", "lua_rawgetp", "lua_createtable", "lua_newuserdatauv",
++    "lua_getmetatable", "lua_getiuservalue", "lua_setglobal", "lua_settable", "lua_setfield",
++    "lua_seti", "lua_rawset", "lua_rawseti", "lua_rawsetp", "lua_setmetatable",
++    "lua_setiuservalue", "lua_callk", "lua_pcallk", "lua_load", "lua_dump", "lua_yieldk",
++    "lua_resume", "lua_status", "lua_isyieldable", "lua_setwarnf", "lua_warning", "lua_gc",
++    "lua_error", "lua_next", "lua_concat", "lua_len", "lua_stringtonumber", "lua_getallocf",
++    "lua_setallocf", "lua_toclose", "lua_closeslot", "lua_getstack", "lua_getinfo", "lua_getlocal",
++    "lua_setlocal", "lua_getupvalue", "lua_setupvalue", "lua_upvalueid", "lua_upvaluejoin",
++    "lua_sethook", "lua_gethook", "lua_gethookmask", "lua_gethookcount", "lua_setcstacklimit",
++    "luaL_checkversion_", "luaL_getmetafield", "luaL_callmeta", "luaL_tolstring", "luaL_argerror",
++    "luaL_typeerror", "luaL_checklstring", "luaL_optlstring", "luaL_checknumber", "luaL_optnumber",
++    "luaL_checkinteger", "luaL_optinteger", "luaL_checkstack", "luaL_checktype", "luaL_checkany",
++    "luaL_newmetatable", "luaL_setmetatable", "luaL_testudata", "luaL_checkudata", "luaL_where",
++    "luaL_error", "luaL_checkoption", "luaL_ref", "luaL_unref", "luaL_loadbufferx",
++    "luaL_loadstring", "luaL_len", "luaL_addgsub", "luaL_gsub", "luaL_setfuncs",
++    "luaL_getsubtable", "luaL_traceback", "luaL_requiref", "luaL_buffinit", "luaL_prepbuffsize",
++    "luaL_addlstring", "luaL_addstring", "luaL_addvalue", "luaL_pushresult", "luaL_pushresultsize",
++    "luaL_buffinitsize",
++];
++
++fn main() {
++    println!("cargo:rerun-if-changed=build.rs");
++    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
++        return;
++    }
++    for name in LUA_API {
++        println!("cargo:rustc-cdylib-link-arg=/EXPORT:{name}");
++    }
++}
