@@ -1049,6 +1049,76 @@
    },
    "reviewed": true
   },
+  "waxelnk": {
+   "frames": {
+    "0": {
+     "clip": [
+      0,
+      94.67
+     ]
+    },
+    "1": {
+     "clip": [
+      0,
+      76.33
+     ]
+    },
+    "10": {
+     "hidden": true
+    },
+    "11": {
+     "hidden": true
+    },
+    "12": {
+     "hidden": true
+    },
+    "13": {
+     "hidden": true
+    },
+    "14": {
+     "hidden": true
+    },
+    "2": {
+     "clip": [
+      0,
+      54.67
+     ]
+    },
+    "3": {
+     "clip": [
+      0,
+      45.33
+     ]
+    },
+    "4": {
+     "clip": [
+      0,
+      41.5
+     ]
+    },
+    "5": {
+     "clip": [
+      0,
+      25.33
+     ]
+    },
+    "6": {
+     "clip": [
+      0,
+      7.83
+     ]
+    },
+    "7": {
+     "hidden": true
+    },
+    "8": {
+     "hidden": true
+    },
+    "9": {
+     "hidden": true
+    }
+   }
+  },
   "wtwang": {
    "frames": {
     "0": {

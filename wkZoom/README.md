@@ -21,9 +21,9 @@ Find the exports with `GetProcAddress` (see `src/wkZoom.h`):
 
 - `build.ps1` builds `build\wkZoom.dll`; `-Deploy` also copies it beside `WA.exe`.
 - Log: `wkZoom.log` beside `WA.exe`.
-- Registry, under `HKCU\Software\Team17SoftwareLTD\WormsArmageddon\Options`:
-  - DWORD `WkZoomOff` = 1 turns the module off.
-  - DWORD `WkZoomOutPercent`, 100 to 400 (default 200), sets how far out the zoom goes.
+- Settings, under `"zoom"` in `User\settings.json` beside `WA.exe` (`{ "zoom": { "out_percent": 300 } }`):
+  - `off` = 1 turns the module off.
+  - `out_percent`, 100 to 400 (default 200), sets how far out the zoom goes.
 
 ## Limits
 

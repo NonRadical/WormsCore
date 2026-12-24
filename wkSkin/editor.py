@@ -61,7 +61,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             self.reply(open(os.path.join(HERE, "editor.html"), "rb").read(), "text/html; charset=utf-8")
         elif path == "/data":
-            listing = [{"name": n, "w": SHEETS[n].w, "h": SHEETS[n].h, "count": len(SHEETS[n].frames), "rows": TRACKS[n]} for n in sorted(SHEETS)]
+            rows, apart = gen_track.apply_proposals(SHEETS, TRACKS, RADIUS)
+            listing = [{"name": n, "w": SHEETS[n].w, "h": SHEETS[n].h, "count": len(SHEETS[n].frames), "rows": rows[n], "apart": apart.get(n, 0)} for n in sorted(SHEETS)]
             body = {"radius": RADIUS, "sheets": listing, "corrections": gen_track.load_corrections()}
             self.reply(json.dumps(body).encode("utf-8"), "application/json")
         elif path.startswith("/sheet/") and path[7:-4] in SHEETS:
@@ -79,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
                 with open(CORRECTIONS + ".tmp", "w", encoding="utf-8") as out:
                     json.dump(corrections, out, indent=1, sort_keys=True)
                 os.replace(CORRECTIONS + ".tmp", CORRECTIONS)
-                gen_track.write(SHEETS, gen_track.apply_corrections(SHEETS, TRACKS, corrections, RADIUS))
+                gen_track.write(SHEETS, gen_track.apply_corrections(SHEETS, gen_track.apply_proposals(SHEETS, TRACKS, RADIUS)[0], corrections, RADIUS))
             self.reply(b"ok", "text/plain")
         except Exception as error:
             self.reply(str(error).encode("utf-8"), "text/plain", 500)

@@ -3,6 +3,7 @@
 //The menu frame is stretched into that window without filtering, and mouse input is mapped back.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "../../common/settings.h"
 #include <d3d9.h>
 #include <cstdarg>
 #include <cstdio>
@@ -12,7 +13,7 @@
 namespace {
 const int BaseW = 640, BaseH = 480;
 const char* const OptionsKey = "Software\\Team17SoftwareLTD\\WormsArmageddon\\Options";
-const char* const OptionName = "WkMenuScale"; //Absent or 0: fill the window, 1: off, 2: whole-number factors only.
+//"menu": { "scale": n } in User\\settings.json: absent or 0 fills the window, 1 off, 2 whole-number factors only.
 const char* const WindowClass = "wkMenuScaleWindow";
 const DWORD FramedStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPSIBLINGS;
 const DWORD BorderlessStyle = WS_POPUP | WS_CLIPSIBLINGS;
@@ -89,10 +90,11 @@ void ReadSettings() {
     SettingsReadAt = Now ? Now : 1;
     SettingMode = 0;
     GameW = GameH = 0;
+    int Mode = WkSetting("menu", "scale", 0);
+    SettingMode = Mode >= 0 && Mode <= 2 ? Mode : 0;
+    //The match size is WA's own setting, which it keeps in the registry.
     HKEY Key = nullptr;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, OptionsKey, 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS) {
-        DWORD Mode = ReadDword(Key, OptionName, 0);
-        SettingMode = Mode <= 2 ? static_cast<int>(Mode) : 0;
         GameW = static_cast<int>(ReadDword(Key, "DisplayXSize", 0));
         GameH = static_cast<int>(ReadDword(Key, "DisplayYSize", 0));
         RegCloseKey(Key);
@@ -995,7 +997,7 @@ void Install() {
     for (const FImport& Import : Imports)
         if (!PatchImport(Wa, Import.Dll, Import.Name, Import.Hook)) Logf("import not patched: %s", Import.Name);
     ReadSettings();
-    Logf("imports patched; option %s = %d, match resolution %dx%d", OptionName, SettingMode, GameW, GameH);
+    Logf("imports patched; menu scale setting = %d, match resolution %dx%d", SettingMode, GameW, GameH);
 }
 }
 

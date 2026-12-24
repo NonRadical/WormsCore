@@ -37,7 +37,7 @@ Each phase ends with something visible and checkable.
    - Check how a CPU team selects a utility today, if it ever does.
 1. **Clearance mask and platforms, with a debug overlay** drawn in the match (platform polylines, standable pixels). Rebuild on terrain change. Judge by eye on several maps, including caverns and after explosions.
 2. **Walk, fall and jump links plus the planner.** Differential test against the stock search: same start, compare reachable spots. This validates the abstraction before anything new depends on it.
-3. **Take over route following** for stock link types (hook state 102). Goal is parity: CPU plays as before, driven by our routes. Keep a registry switch to fall back to stock.
+3. **Take over route following** for stock link types (hook state 102). Goal is parity: CPU plays as before, driven by our routes. Keep a switch in `User\settings.json` to fall back to stock.
 4. **Jet pack.** Simplest new skill: simple physics, fuel as the budget, forgiving control. Closed-loop controller that steers toward the corridor and replans on drift.
 5. **Ninja rope, in stages:** straight climb and descend, then one swing to a landing, then chained swings. Each stage is a link type with its own controller. This is the hard part and should not block the rest.
 6. **Remaining utilities** (parachute after a planned drop, bungee, teleport, girder), and tuning by CPU skill level (lower levels get fewer link types and sloppier control).

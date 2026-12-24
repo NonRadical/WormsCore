@@ -45,5 +45,8 @@ WKZOOM_API void __cdecl wkZoom_Range(float* OutMin, float* OutMax);
 WKZOOM_API void __cdecl wkZoom_ViewSize(int* OutW, int* OutH);
 //Sizes of the frame being drawn now, which follow the eased zoom frame by frame.
 WKZOOM_API void __cdecl wkZoom_GetFrame(FWkZoomFrame* Out);
-//One overlay at a time, null removes it.
+//The one overlay drawn at order 100 (the HUD), null removes it.
 WKZOOM_API void __cdecl wkZoom_SetOverlay(FWkZoomOverlay Overlay, void* User);
+//A further overlay that stays for good; lower orders are drawn first, so under the others (0 on failure).
+//Order 100 is taken by wkZoom_SetOverlay.
+WKZOOM_API int __cdecl wkZoom_AddOverlay(FWkZoomOverlay Overlay, void* User, int Order);

@@ -3,15 +3,18 @@
 # --review also writes track/review/<name>.png (frames enlarged, head circle and "up" line drawn in) for the named sheets, or "all".
 # Circle colours: yellow = found by the eyes, orange = by body shape, red = filled in from neighbouring frames, green = set by hand.
 # track/overrides.txt fixes sheets the tracker gets wrong: a line "sheet other" gives sheet the heads of other (same pose, other weapon).
-# track/corrections.json holds the values set by hand in the editor (editor.py); they replace the tracker's.
+# track/proposals.json holds a vision model's answers (ask_codex.py): where there is one it replaces the tracker's centre and tilt.
+# track/corrections.json holds the values set by hand in the editor (editor.py); they replace both.
 #
-# File: "WKT2", sheet count (u32), then per sheet: name (16 bytes, zero padded), canvas w, h, frame count (u16 each), 2 bytes unused,
+# File: "WKT3", sheet count (u32), then per sheet: name (16 bytes, zero padded), canvas w, h, frame count (u16 each), 2 bytes unused,
 # then per frame 16 bytes: flags (u8: 1 head found, 2 eyes seen, 4 eyes closed, 8 filled in from neighbouring frames, 16 set by hand,
-# 32 clipped, 64 no head to draw), head radius (u8, pixels), head centre x, y (i16, 1/16 pixel, canvas coordinates),
+# 32 clipped, 64 no head to draw, 128 centre and tilt from the vision model), head radius (u8, pixels), head centre x, y (i16, 1/16 pixel, canvas coordinates),
 # tilt (i16, 1/100 degree, clockwise on screen, 0 = the standing pose), eye box left, top, right, bottom (u8 each, canvas pixels,
 # right and bottom exclusive), clip angle (i16, 1/100 degree) and clip distance (i16, 1/16 pixel).
+# After the sheets: a count (u32) and that many pairs (u16 each) of a WA sprite id and the index of the sheet it draws,
+# from the engine's list of stock sprite ids; a sheet WA never draws by itself (the put-away sheets) has none.
 # Clip: with n = (-sin angle, cos angle), a canvas point p is hidden when p.n > distance (angle 0 = everything below a level line).
-import json, math, os, struct, sys
+import json, math, os, re, struct, sys, time
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -26,7 +29,7 @@ NEAR_BEST = 0.04           # head placings this close to the best fit count as e
 EYE_SURROUND = 0.5         # share of the pixels around a white blob that must be skin for it to be an eye and not a weapon part
 NOT_WORMS = {"wcrate0", "wcrate1", "wcrate2", "wcratev", "woman", "wexhaust", "wjetflmb", "wjetflmd"}  # w* sheets of other things
 OUTLIER = 6                # pixels a head may sit from the middle of its neighbours' heads before the frame is thrown out
-FOUND, EYES, CLOSED, FILLED, HAND, CLIPPED, NO_HEAD = 1, 2, 4, 8, 16, 32, 64
+FOUND, EYES, CLOSED, FILLED, HAND, CLIPPED, NO_HEAD, MODEL = 1, 2, 4, 8, 16, 32, 64, 128
 TRACK = os.path.join(HERE, "track")
 
 
@@ -268,7 +271,7 @@ def review(sheet, rows, path, zero):
         r = rows[i] if rows else None
         if not r: continue
         flags, radius, x, y, angle = r["flags"], r["radius"], r["x"], r["y"], r["tilt"] + zero
-        colour = (0, 255, 0) if flags & HAND else (255, 255, 0) if flags & EYES else (255, 120, 0) if not flags & FILLED else (255, 0, 0)
+        colour = (0, 255, 0) if flags & HAND else (200, 120, 255) if flags & MODEL else (255, 255, 0) if flags & EYES else (255, 120, 0) if not flags & FILLED else (255, 0, 0)
         cx, cy = ox + x * scale, oy + y * scale
         draw.ellipse((cx - radius * scale, cy - radius * scale, cx + radius * scale, cy + radius * scale), outline=colour)
         up = math.radians(angle - zero - 90)
@@ -314,6 +317,36 @@ def compute():
     return sheets, tracks, radius
 
 
+def apply_proposals(sheets, tracks, radius):
+    # The vision model's answers over the tracker's rows; also returns per sheet how far the two are apart at worst (pixels plus degrees / 10).
+    path = os.path.join(TRACK, "proposals.json")
+    proposals = {}
+    # The file may be half written while ask_codex.py runs: try again a few times.
+    for _ in range(20):
+        try:
+            if os.path.exists(path): proposals = json.load(open(path, encoding="utf-8"))
+            break
+        except ValueError:
+            time.sleep(0.1)
+    out, apart = {}, {}
+    for name, rows in tracks.items():
+        answers = proposals.get(name)
+        if not answers or len(answers) != len(sheets[name].frames):
+            out[name] = rows
+            continue
+        sheet = sheets[name]
+        rows = [dict(r) for r in rows] if rows else [{"flags": FILLED, "radius": radius, "x": sheet.w / 2, "y": sheet.h / 2, "tilt": 0, "box": [0, 0, 0, 0]} for _ in answers]
+        worst = 0
+        for row, answer in zip(rows, answers):
+            if answer["head_visible"]: worst = max(worst, math.hypot(answer["x"] - row["x"], answer["y"] - row["y"]) + turn_between(answer["tilt"], row["tilt"]) / 10)
+            row["x"], row["y"] = float(answer["x"]), float(answer["y"])
+            row["tilt"] = round((float(answer["tilt"]) + 180) % 360 - 180, 2)
+            row["flags"] |= MODEL | FOUND
+            if not answer["head_visible"]: row["flags"] |= NO_HEAD
+        out[name], apart[name] = rows, round(worst, 1)
+    return out, apart
+
+
 def load_corrections():
     path = os.path.join(TRACK, "corrections.json")
     if not os.path.exists(path): return {"sheets": {}}
@@ -340,7 +373,7 @@ def apply_corrections(sheets, tracks, corrections, radius):
             if fix.get("clip"):
                 row["clip"] = [float(fix["clip"][0]), float(fix["clip"][1])]
                 row["flags"] |= CLIPPED
-            if fix.get("hidden"): row["flags"] |= NO_HEAD
+            if "hidden" in fix: row["flags"] = row["flags"] | NO_HEAD if fix["hidden"] else row["flags"] & ~NO_HEAD
         out[name] = rows
     return out
 
@@ -349,11 +382,17 @@ def clamp16(value):
     return max(-32768, min(32767, round(value)))
 
 
+def sprite_ids():
+    # WA's sprite id for each sheet name; a name ending in _2 is the same sheet loaded a second time.
+    path = os.path.join(HERE, "..", "WormForge-engine", "crates", "gfx", "src", "stock_ids.rs")
+    return [(re.sub(r"_\d+$", "", name), int(number)) for name, number in re.findall(r'\("(\w+)", (\d+)\)', open(path, encoding="utf-8").read())]
+
+
 def write(sheets, tracks):
     kept = [n for n in sorted(tracks) if tracks[n]]
     path = os.path.join(TRACK, "head.wktrack")
     with open(path + ".tmp", "wb") as out:
-        out.write(b"WKT2" + struct.pack("<I", len(kept)))
+        out.write(b"WKT3" + struct.pack("<I", len(kept)))
         for name in kept:
             sheet = sheets[name]
             out.write(name.encode("latin1")[:15].ljust(16, b"\0") + struct.pack("<HHHH", sheet.w, sheet.h, len(sheet.frames), 0))
@@ -362,6 +401,8 @@ def write(sheets, tracks):
                 clip = r.get("clip") or [0, 0]
                 out.write(struct.pack("<BBhhh4Bhh", r["flags"], r["radius"], clamp16(r["x"] * 16), clamp16(r["y"] * 16), clamp16(tilt * 100), *r["box"],
                                       clamp16(((clip[0] + 180) % 360 - 180) * 100), clamp16(clip[1] * 16)))
+        pairs = [(number, kept.index(name)) for name, number in sprite_ids() if name in kept]
+        out.write(struct.pack("<I", len(pairs)) + b"".join(struct.pack("<HH", *pair) for pair in sorted(pairs)))
     os.replace(path + ".tmp", path)
     return kept
 
@@ -369,14 +410,17 @@ def write(sheets, tracks):
 def main():
     os.makedirs(TRACK, exist_ok=True)
     sheets, auto, radius = compute()
+    auto, _ = apply_proposals(sheets, auto, radius)
     tracks = apply_corrections(sheets, auto, load_corrections(), radius)
     kept = write(sheets, tracks)
     rows = [r for n in kept for r in tracks[n]]
     hand = sum(1 for r in rows if r["flags"] & HAND)
-    eyes = sum(1 for r in rows if r["flags"] & EYES and not r["flags"] & HAND)
-    filled = sum(1 for r in rows if r["flags"] & FILLED and not r["flags"] & HAND)
-    print("%d sheets, %d frames tracked: %d by the eyes, %d by body shape, %d filled in from neighbours, %d set by hand"
-          % (len(kept), len(rows), eyes, len(rows) - eyes - filled - hand, filled, hand))
+    model = sum(1 for r in rows if r["flags"] & MODEL and not r["flags"] & HAND)
+    rest = [r for r in rows if not r["flags"] & (HAND | MODEL)]
+    eyes = sum(1 for r in rest if r["flags"] & EYES)
+    filled = sum(1 for r in rest if r["flags"] & FILLED)
+    print("%d sheets, %d frames tracked: %d by the eyes, %d by body shape, %d filled in from neighbours, %d by the vision model, %d set by hand"
+          % (len(kept), len(rows), eyes, len(rest) - eyes - filled, filled, model, hand))
     print("no worm found in: " + " ".join(n for n in sorted(tracks) if not tracks[n]))
     if "--review" in sys.argv:
         os.makedirs(os.path.join(TRACK, "review"), exist_ok=True)

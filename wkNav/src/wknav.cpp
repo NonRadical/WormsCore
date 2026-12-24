@@ -22,6 +22,7 @@
 #include "nav.h"
 #include "paint.h"
 #include "wkNav.h"
+#include "../../common/settings.h"
 
 namespace {
 //Addresses in WA.exe 3.8.1 as linked at 0x400000; the image is relocated at run time.
@@ -59,8 +60,8 @@ const DWORD WeaponJetFuel = 0x7098; //The jet pack's entry (62 of 0x1D0 bytes) a
 const DWORD InfoTurnTime = 0xD932;  //The scheme's turn time in seconds, one byte.
 const DWORD InfoJetSpeed = 0xD980;  //16.16 cap on each axis of a jet pack's speed, 0 none.
 
-const char* const OptionsKey = "Software\\Team17SoftwareLTD\\WormsArmageddon\\Options";
-const char* const OptionDebug = "WkNavDebug"; //Overlay mode at start: 0 off, 1 on, 2 with every jump link, 3 with the air's outline and jet pack reach, 4 with the air mesh's portals, 5 only what enemies see of the active worm's reach.
+//Setting, under "nav" in User\settings.json.
+const char* const OptionDebug = "debug"; //Overlay mode at start: 0 off, 1 on, 2 with every jump link, 3 with the air's outline and jet pack reach, 4 with the air mesh's portals, 5 only what enemies see of the active worm's reach.
 const int TileSize = 2048;
 
 //Colours of the shapes drawn over the level picture (ARGB); the picture's own are in paint.h.
@@ -104,12 +105,7 @@ template <class T> T& Field(BYTE* Object, DWORD Offset) {
 }
 
 DWORD ReadOption(const char* Name, DWORD Fallback) {
-    HKEY Key = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, OptionsKey, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS) return Fallback;
-    DWORD Value = 0, Size = sizeof(Value), Type = 0;
-    bool bOk = RegQueryValueExA(Key, Name, nullptr, &Type, reinterpret_cast<BYTE*>(&Value), &Size) == ERROR_SUCCESS && Type == REG_DWORD;
-    RegCloseKey(Key);
-    return bOk ? Value : Fallback;
+    return static_cast<DWORD>(WkSetting("nav", Name, static_cast<int>(Fallback)));
 }
 
 int Mul16(int A, int B) {

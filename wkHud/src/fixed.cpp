@@ -3,6 +3,7 @@
 //So the HUD's draw commands are taken out of WA's queue, drawn on their own at window size into a spare copy, and laid over the stretched frame just before it is shown.
 //Needs wkZoom.dll and WA's Direct3D 9 shader renderer; without them the HUD scales as before.
 #include "internal.h"
+#include "../../common/settings.h"
 #include <d3d9.h>
 #include <cstdlib>
 #include <cstring>
@@ -31,8 +32,7 @@ const int QueueMax = 0x800, QueueBytes = 0x10008 + QueueMax * 4;
 const int CmdScreenBitmap = 1, CmdWorldBitmap = 2, CmdScreenSprite = 4;
 const int CmdScreenBitmapBytes = 0x28, CmdScreenSpriteBytes = 0x18;
 
-const char* const OptionsKey = "Software\\Team17SoftwareLTD\\WormsArmageddon\\Options";
-const char* const OptionFixed = "WkHudFixed"; //Absent or 0: on, 1: off, 2: also at normal zoom (for testing).
+
 const BYTE KeyIndex = 0xFD; //Palette index standing for "nothing drawn here" in the HUD copy.
 const long LabelClearance = 20; //Pixels a label moves away from its entity per unit of zoom.
 
@@ -397,16 +397,11 @@ void FixedBeforeWorld(FWkHudRegs* Regs, DWORD* Args) {
 }
 
 void FixedInstall() {
-    HKEY Key = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, OptionsKey, 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS) {
-        DWORD Value = 0, Size = sizeof(Value), Type = 0;
-        if (RegQueryValueExA(Key, OptionFixed, nullptr, &Type, reinterpret_cast<BYTE*>(&Value), &Size) == ERROR_SUCCESS && Type == REG_DWORD)
-            Mode = static_cast<int>(Value);
-        RegCloseKey(Key);
-    }
+    //"hud": { "fixed": n } in User\settings.json: absent or 0 on, 1 off, 2 also at normal zoom (for testing).
+    Mode = WkSetting("hud", "fixed", 0);
     for (int& Start : CallStart) Start = -1;
     if (Mode == 1) {
-        Logf("fixed-size HUD switched off by %s", OptionFixed);
+        Logf("fixed-size HUD switched off in settings.json");
         return;
     }
     void** Slot = reinterpret_cast<void**>(ShaderPresentSlotAddress + Delta);

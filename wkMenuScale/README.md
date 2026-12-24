@@ -19,7 +19,7 @@ A WormKit module for Worms Armageddon 3.8.1 for windowed mode. It shows the 640x
 
 - `build.ps1` builds `build\wkMenuScale.dll`; `-Deploy` also copies it beside `WA.exe`.
 - Log: `wkMenuScale.log` beside `WA.exe`.
-- Registry: DWORD `WkMenuScale` under `HKCU\Software\Team17SoftwareLTD\WormsArmageddon\Options`: absent or 0 = fill the window, 1 = off, 2 = whole-number scale factors only.
+- Setting: `"menu": { "scale": n }` in `User\settings.json` beside `WA.exe`: absent or 0 = fill the window, 1 = off, 2 = whole-number scale factors only.
 
 ## Limits
 

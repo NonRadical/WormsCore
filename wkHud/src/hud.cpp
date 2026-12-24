@@ -3,6 +3,7 @@
 //Each UI piece is one or more fixed call sites of the queue's "add" functions and of the function that bakes a text bitmap.
 //Those calls are rerouted through a small stub per site, so a piece can be hidden, moved or redrawn without touching the rest.
 #include "internal.h"
+#include "../../common/settings.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -36,8 +37,7 @@ const int MaxSites = 512;
 FState States[MaxSites] = {};
 int QueueSite = -1; //The site where WA draws its command queue.
 
-const char* const OptionsKey = "Software\\Team17SoftwareLTD\\WormsArmageddon\\Options";
-const char* const OptionLog = "WkHudLog"; //1: log the first calls of every site to wkHud.log.
+
 const int LogBudget = 6;
 
 int Parents[32]; //Call sites currently running, outermost first.
@@ -197,13 +197,8 @@ void Install() {
     DeleteFileA(LogPath);
     Delta = reinterpret_cast<DWORD>(GetModuleHandleA(nullptr)) - ImageBase;
     Logf("wkHud loaded");
-    HKEY Key = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, OptionsKey, 0, KEY_QUERY_VALUE, &Key) == ERROR_SUCCESS) {
-        DWORD Value = 0, Size = sizeof(Value), Type = 0;
-        if (RegQueryValueExA(Key, OptionLog, nullptr, &Type, reinterpret_cast<BYTE*>(&Value), &Size) == ERROR_SUCCESS && Type == REG_DWORD)
-            bLogging = Value == 1;
-        RegCloseKey(Key);
-    }
+    //"hud": { "log": 1 } in User\settings.json logs the first calls of every site to wkHud.log.
+    bLogging = WkSetting("hud", "log", 0) == 1;
     BYTE* Stubs = static_cast<BYTE*>(VirtualAlloc(nullptr, SiteCount * 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!Stubs) {
         Logf("no memory for stubs; nothing was changed");

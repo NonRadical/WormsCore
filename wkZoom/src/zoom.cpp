@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "wkZoom.h"
+#include "../../common/settings.h"
 
 extern "C" void __cdecl WkZoomBeforeGame();
 extern "C" void __cdecl WkZoomAfterGame();
@@ -32,9 +33,9 @@ const DWORD SessionRuntime = 0xA0, RuntimeWorld = 0x488, WorldDisplay = 0x4;
 const DWORD DisplayW = 0x3548, DisplayH = 0x354C, DisplayClipR = 0x3558, DisplayClipB = 0x355C;
 const DWORD DisplayCX = 0x3560, DisplayCY = 0x3564;
 
-const char* const OptionsKey = "Software\\Team17SoftwareLTD\\WormsArmageddon\\Options";
-const char* const OptionOff = "WkZoomOff"; //1 means the module does nothing.
-const char* const OptionOut = "WkZoomOutPercent"; //How far out the view can go, 100 to 400, default 200.
+//Settings, under "zoom" in User\\settings.json.
+const char* const OptionOff = "off"; //1 means the module does nothing.
+const char* const OptionOut = "out_percent"; //How far out the view can go, 100 to 400, default 200.
 const int MaxAlloc = 8192;
 const int MinLogicalH = 360;
 const float MaxZoom = 4.0f;
@@ -54,8 +55,17 @@ volatile LONG TargetBits = 0x3F800000; //Requested zoom as float bits, written f
 double ShownW = 0; //Logical width now on screen, eased toward the target.
 LARGE_INTEGER LastTick = {};
 int WheelRest = 0;
-FWkZoomOverlay Overlay = nullptr; //Another module's drawing over the stretched frame.
-void* OverlayUser = nullptr;
+//Other modules' drawing over the stretched frame, lowest Order first.
+struct FOverlay { FWkZoomOverlay Callback; void* User; int Order; };
+const int MaxOverlays = 8;
+const int MainOverlayOrder = 100; //Where wkZoom_SetOverlay's overlay sits among the others.
+FOverlay Overlays[MaxOverlays] = {};
+int OverlayCount = 0;
+
+void RunOverlays(EWkZoomEvent Event, IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
+    for (int I = 0; I < OverlayCount; ++I)
+        if (Overlays[I].Callback) Overlays[I].Callback(Event, Device, Target, Overlays[I].User);
+}
 void** DeviceVtable = nullptr; //Set once a Direct3D 9 device is hooked.
 
 void Logf(const char* Format, ...) {
@@ -74,12 +84,7 @@ template <class T> T* At(DWORD Address) {
 }
 
 DWORD ReadOption(const char* Name, DWORD Fallback) {
-    HKEY Key = nullptr;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, OptionsKey, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS) return Fallback;
-    DWORD Value = 0, Size = sizeof(Value), Type = 0;
-    bool bOk = RegQueryValueExA(Key, Name, nullptr, &Type, reinterpret_cast<BYTE*>(&Value), &Size) == ERROR_SUCCESS && Type == REG_DWORD;
-    RegCloseKey(Key);
-    return bOk ? Value : Fallback;
+    return static_cast<DWORD>(WkSetting("zoom", Name, static_cast<int>(Fallback)));
 }
 
 //Zoom state.
@@ -367,7 +372,7 @@ HRESULT PresentPart(IDirect3DDevice9* Device, HWND Window, UINT Interval, int Pa
     //Anything else would drop or double pixels unevenly.
     bool bWhole = static_cast<int>(W) % PartW == 0 && static_cast<int>(H) % PartH == 0;
     if (SUCCEEDED(Hr)) Hr = Device->StretchRect(Source, &Part, Dest, nullptr, bWhole ? D3DTEXF_POINT : D3DTEXF_LINEAR);
-    if (SUCCEEDED(Hr) && Overlay) Overlay(EWkZoomEvent::Draw, Device, Dest, OverlayUser);
+    if (SUCCEEDED(Hr)) RunOverlays(EWkZoomEvent::Draw, Device, Dest);
     SafeRelease(Source);
     SafeRelease(Dest);
     if (FAILED(Hr)) {
@@ -424,7 +429,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* Device, const RECT* Sr
 //An additional swap chain left alive makes Reset fail, so it goes first.
 HRESULT STDMETHODCALLTYPE HookedReset(IDirect3DDevice9* Device, D3DPRESENT_PARAMETERS* Params) {
     DropChain();
-    if (Overlay) Overlay(EWkZoomEvent::Release, Device, nullptr, OverlayUser);
+    RunOverlays(EWkZoomEvent::Release, Device, nullptr);
     return OriginalReset(Device, Params);
 }
 
@@ -568,7 +573,7 @@ void Install() {
     Delta = reinterpret_cast<DWORD>(Wa) - ImageBase;
     Logf("wkZoom loaded");
     if (ReadOption(OptionOff, 0) == 1) {
-        Logf("switched off by %s", OptionOff);
+        Logf("switched off in settings.json");
         return;
     }
     if (!PatchRunGame(&WkZoomRunGameHook)) {
@@ -630,9 +635,27 @@ WKZOOM_API void __cdecl wkZoom_GetFrame(FWkZoomFrame* Out) {
     Out->LogicalH = *reinterpret_cast<int*>(Display + DisplayH);
 }
 
+WKZOOM_API int __cdecl wkZoom_AddOverlay(FWkZoomOverlay Callback, void* User, int Order) {
+    if (!Callback || OverlayCount >= MaxOverlays) return 0;
+    int At = OverlayCount;
+    while (At > 0 && Overlays[At - 1].Order > Order) {
+        Overlays[At] = Overlays[At - 1];
+        --At;
+    }
+    Overlays[At] = {Callback, User, Order};
+    ++OverlayCount;
+    return 1;
+}
+
 WKZOOM_API void __cdecl wkZoom_SetOverlay(FWkZoomOverlay Callback, void* User) {
-    OverlayUser = User;
-    Overlay = Callback;
+    static bool bAdded = false;
+    for (int I = 0; I < OverlayCount; ++I) {
+        if (!bAdded || Overlays[I].Order != MainOverlayOrder) continue;
+        Overlays[I].Callback = Callback;
+        Overlays[I].User = User;
+        return;
+    }
+    if (Callback) bAdded = wkZoom_AddOverlay(Callback, User, MainOverlayOrder) != 0;
 }
 
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID) {

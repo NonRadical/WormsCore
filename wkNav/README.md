@@ -55,7 +55,7 @@ Colours for the active worm: green = walk, yellow = needs a drop, orange = needs
 - `build.ps1` builds `build\wkNav.dll`; `-Deploy` also copies it beside `WA.exe`.
 - `build.ps1 -Test` also builds `build\navtest.exe`, which checks the data offline against plain per-pixel computations: `navtest test\grid1.bin out.bmp [x y [fuel]]`.
 - Log: `wkNav.log` beside `WA.exe`.
-- Registry: DWORD `WkNavDebug` under `HKCU\Software\Team17SoftwareLTD\WormsArmageddon\Options` sets the overlay mode at start.
+- Setting: `"nav": { "debug": n }` in `User\settings.json` beside `WA.exe` sets the overlay mode at start.
 
 ## Limits
 

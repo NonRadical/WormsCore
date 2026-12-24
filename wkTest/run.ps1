@@ -28,19 +28,28 @@ if ($To) { $arguments += "wkto=$To" }
 if ($Ai) { $arguments += "wkai=$Ai" }
 if ($Runs -gt 1) { $arguments += "wkruns=$Runs" }
 if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
-$options = "HKCU:\Software\Team17SoftwareLTD\WormsArmageddon\Options"
+# wkNav's overlay mode is "nav": { "debug": n } in User\settings.json.
+$settingsFile = Join-Path $GameDir "User\settings.json"
 $before = $null
-if ($NavDebug -ge 0) {
-    $before = (Get-ItemProperty $options -Name WkNavDebug -ErrorAction SilentlyContinue).WkNavDebug
-    Set-ItemProperty $options -Name WkNavDebug -Value $NavDebug -Type DWord
+function Set-NavDebug($value) {
+    $settings = if (Test-Path $settingsFile) { Get-Content $settingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+    if (-not $settings.nav) { $settings | Add-Member -NotePropertyName nav -NotePropertyValue ([pscustomobject]@{}) }
+    $old = $settings.nav.debug
+    if ($null -eq $value) {
+        $settings.nav.PSObject.Properties.Remove("debug")
+        if (-not @($settings.nav.PSObject.Properties).Count) { $settings.PSObject.Properties.Remove("nav") }
+    }
+    else { $settings.nav | Add-Member -NotePropertyName debug -NotePropertyValue $value -Force }
+    New-Item -ItemType Directory -Force (Split-Path $settingsFile) | Out-Null
+    [IO.File]::WriteAllText($settingsFile, ($settings | ConvertTo-Json -Depth 8))
+    return $old
 }
+if ($NavDebug -ge 0) { $before = Set-NavDebug $NavDebug }
 $process = Start-Process (Join-Path $GameDir "WA.exe") -WorkingDirectory $GameDir -PassThru -ArgumentList $arguments
 Write-Host "Started WA.exe (process $($process.Id)) with scenario $Scenario; log: $log"
 # wkNav reads its overlay mode once, at start: put the setting back as soon as the game is up.
 function Restore-NavDebug {
-    if ($NavDebug -lt 0) { return }
-    if ($null -eq $before) { Remove-ItemProperty $options -Name WkNavDebug -ErrorAction SilentlyContinue }
-    else { Set-ItemProperty $options -Name WkNavDebug -Value $before -Type DWord }
+    if ($NavDebug -ge 0) { Set-NavDebug $before | Out-Null }
 }
 # The Steam build starts itself again through Steam, so the game is followed by name, not by this process.
 Start-Sleep -Seconds 10

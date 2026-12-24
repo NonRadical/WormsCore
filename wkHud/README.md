@@ -25,9 +25,9 @@ Find the exports with `GetProcAddress` (see `src/wkHud.h`): `wkHud_Count`, `wkHu
 - `build.ps1` builds `build\wkHud.dll`; `-Deploy` also copies it and the font beside `WA.exe`.
 - `gen_font.py [ttf] [out]` exports an installed font to `font\hud.wkfont`. Without the file `wkHud.font` beside `WA.exe`, WA's own font is used.
 - Log: `wkHud.log` beside `WA.exe`.
-- Registry, under `HKCU\Software\Team17SoftwareLTD\WormsArmageddon\Options`:
-  - DWORD `WkHudFixed`: 1 turns the fixed-size layer off, 2 forces it at normal zoom.
-  - DWORD `WkHudLog` = 1 logs what each site draws, which is how to identify a site.
+- Settings, under `"hud"` in `User\settings.json` beside `WA.exe` (`{ "hud": { "fixed": 1 } }`):
+  - `fixed`: 1 turns the fixed-size layer off, 2 forces it at normal zoom.
+  - `log` = 1 logs what each site draws, which is how to identify a site.
 
 ## Limits
 
