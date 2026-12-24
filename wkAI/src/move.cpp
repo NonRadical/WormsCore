@@ -387,12 +387,19 @@ int FramesLeft(const FMoveState& Move) {
 
 //The move as a repro record: where the worm is, what it was doing and the whole plan.
 std::string MoveJson(const FMoveState* Move, const char* Why) {
-    char Text[256];
+    char Text[600];
     const FMovePlan& Plan = Move->Plan;
     sprintf_s(Text, "{\"why\":\"%s\",\"at\":[%d,%d],\"state\":%d,\"target\":[%d,%d],\"frames\":%d,\"replans\":%d,\"step\":%d,\"flight\":%s,\"flying\":%s,\"steps\":[", Why, Game::X(Move->Worm),
               Game::Y(Move->Worm), Game::State(Move->Worm), Plan.Target.X, Plan.Target.Y, Move->Frames, Move->Replans, Move->Step, Plan.bFlight ? "true" : "false",
               Move->Phase == EPhase::Flight ? "true" : "false");
     std::string Out = Text;
+    //What the game has for the worm, to tell a worm that cannot act from one that is blocked.
+    BYTE* Worm = Move->Worm;
+    sprintf_s(Text, "\"worm\":{\"turn\":%d,\"facing\":%d,\"keys\":[%d,%d],\"speed\":[%.2f,%.2f],\"weapon\":%d,\"weapons_on\":%d,\"exact\":[%.2f,%.2f]},\"seconds_left\":%.1f,\"still\":%d,",
+              Field<int>(Worm, Game::WormTurn), Field<int>(Worm, Game::WormTurnSide), Field<int>(Worm, Game::WormKeyLeft), Field<int>(Worm, Game::WormKeyRight),
+              Field<int>(Worm, Game::EntityVX) / 65536.0, Field<int>(Worm, Game::EntityVY) / 65536.0, Field<int>(Worm, Game::WormSelectedWeapon), Field<int>(Worm, Game::WormWeaponsEnabled),
+              Field<int>(Worm, Game::EntityX) / 65536.0, Field<int>(Worm, Game::EntityY) / 65536.0, TurnSecondsLeft(), Move->Still);
+    Out.insert(Out.size() - 9, Text);
     for (size_t I = 0; I < Plan.Steps.size(); ++I) {
         const FStep& S = Plan.Steps[I];
         sprintf_s(Text, "%s{\"kind\":\"%s\",\"from\":[%d,%d],\"to\":[%d,%d],\"frames\":%d}", I ? "," : "", StepName(S.Kind), S.From.X, S.From.Y, S.To.X, S.To.Y, S.Frames);

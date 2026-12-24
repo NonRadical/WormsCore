@@ -166,6 +166,14 @@ int AiLeaveMatch(lua_State* L) {
     return 1;
 }
 
+//ai.peek(address, offset): the 32-bit value there, nil when it cannot be read; for test scripts that measure the game.
+int AiPeek(lua_State* L) {
+    BYTE* At = reinterpret_cast<BYTE*>(static_cast<uintptr_t>(static_cast<unsigned long>(static_cast<long long>(luaL_checknumber(L, 1))))) + luaL_optinteger(L, 2, 0);
+    if (IsBadReadPtr(At, 4)) return 0;
+    lua_pushinteger(L, *reinterpret_cast<int*>(At));
+    return 1;
+}
+
 //ai.replace_cpu(on): while on, the stock computer player does not think, so its worms are the pack's to move; off again at the next match.
 int AiReplaceCpu(lua_State* L) {
     bStockCpuOff = lua_toboolean(L, 1) != 0;
@@ -202,7 +210,7 @@ int Open(lua_State* L) {
     if (!ErrorsUnwind(L)) return luaL_error(L, "wkAI.dll: Lua errors do not unwind C++ objects in this build (it must be compiled with /EHa)");
     OpenNav(L);
     OpenMove(L);
-    const luaL_Reg Functions[] = {{"tick", AiTick}, {"arg", AiArg}, {"turn_status", AiTurnStatus}, {"clock_ms", AiClock}, {"is_cpu", AiIsCpu}, {"replace_cpu", AiReplaceCpu}, {"leave_match", AiLeaveMatch}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"tick", AiTick}, {"arg", AiArg}, {"turn_status", AiTurnStatus}, {"clock_ms", AiClock}, {"is_cpu", AiIsCpu}, {"replace_cpu", AiReplaceCpu}, {"leave_match", AiLeaveMatch}, {"peek", AiPeek}, {nullptr, nullptr}};
     luaL_newlib(L, Functions);
     OpenWeapons(L);
     OpenShot(L);

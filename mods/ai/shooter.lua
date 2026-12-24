@@ -14,7 +14,7 @@ M.spot_step = 12       -- Pixels between the spots asked of a reach.
 M.spots_per_frame = 1  -- Firing spots rated in one frame of planning.
 M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
 M.graze_penalty = 0.3  -- Hit quality a shot loses for passing close by land in flight.
-M.bounce_penalty = 0.2 -- Hit quality a grenade loses for each bounce after the first: every bounce is a place the real flight can leave the plan.
+M.bounce_penalty = 0.05 -- Hit quality a grenade loses for each bounce after the first: a small change in the land changes every bounce after it.
 M.repro_off = 20       -- Pixels off its plan at which a shot is kept as a repro record.
 M.attack_share = 0.6   -- What a perfect hit is worth by itself; the rest of the score is the retreat spot's.
 M.fire_seconds = 3     -- Turn time kept for aiming and firing after the move to the firing spot.
@@ -121,7 +121,14 @@ function M.action(config)
             if shot then
                 -- A shot that passes close by land on its way is worth less: the real one may clip it.
                 local hit = 1 - shot.miss / config.hurts_within - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
-                why = hit < M.min_hit and "misses" or scoring.distance(shot, from) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
+                local missed = hit < M.min_hit
+                if config.blast then
+                    -- Digging with the shell: any hole that is well nearer to the enemy than the worm is counts, the nearer the better.
+                    local away = scoring.distance(from, target)
+                    missed = shot.miss > away - config.min_gain
+                    hit = config.hole_value * scoring.clamp(1 - shot.miss / math.max(away, 1))
+                end
+                why = missed and "misses" or scoring.distance(shot, from) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
                 if why == "ok" and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
             end
             if tried then
@@ -185,7 +192,7 @@ function M.action(config)
                 return nil
             end
             -- Only a worm with no shot from the ground it can get to looks at flying; listing the air spots is a frame's work by itself.
-            if not best and via == "ground" and (turn.free_jetpack or worm:ammo("jet_pack") ~= 0) and reach:has_air() then
+            if not best and via == "ground" and not config.ground_only and (turn.free_jetpack or worm:ammo("jet_pack") ~= 0) and reach:has_air() then
                 queue, via, at = spread(reach.air:spots(M.spot_step), M.max_spots), "air", 0
                 return nil
             end
@@ -248,7 +255,9 @@ function M.action(config)
                             plan.at = at
                             if plan.still < M.settle_frames or not nav.ready() then return end
                             if not plan.fired_shot then
-                                local found = aim(at, { enemies = { target_now() }, allies = worms.allies(t.worm) })
+                                -- A throw starts at the worm's exact place, and a part of a pixel there changes where it bounces.
+                                plan.exact = { x = t.worm.x, y = t.worm.y }
+                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm) })
                                 if not found then return failed(t, string.format("no shot at worm %d from %d,%d, where the worm ended up", plan.target.id, at.x, at.y)) end
                                 plan.fired_shot = found.shot
                             end
@@ -260,7 +269,7 @@ function M.action(config)
                                     watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y }, from = { x = at.x, y = at.y }, shot = shot, wind = wa.world.wind(), real = {} }
                                     -- The land as it is before the shot, for the record of one that goes wrong.
                                     if ai.repro_mark then ai.repro_mark() end
-                                    watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
+                                    watched.path = ai.shot_path(plan.exact, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                 end
                                 return "charge"
                             end

@@ -971,6 +971,15 @@ Shot::FLand LandOf(const Nav::FMap& Map) {
     return Land;
 }
 
+//The part of a pixel a position given as a worm or {x=, y=} lies past its whole pixel.
+void Fraction(lua_State* L, int Index, Shot::FWorld* World) {
+    lua_getfield(L, Index, "x");
+    lua_getfield(L, Index, "y");
+    World->FracX = lua_tonumber(L, -2) - floor(lua_tonumber(L, -2));
+    World->FracY = lua_tonumber(L, -1) - floor(lua_tonumber(L, -1));
+    lua_pop(L, 2);
+}
+
 //ai.shot(from, target, {weapon=, wind=, gravity=}): the aim and power that send the weapon nearest to the target, or nil when none stays on the map.
 int AiShot(lua_State* L) {
     int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
@@ -987,6 +996,7 @@ int AiShot(lua_State* L) {
     Shot::FWorld World;
     World.Gravity = Map.Rules.Gravity / 65536.0;
     World.WaterY = Map.Rules.WaterY;
+    Fraction(L, 1, &World);
     if (lua_getfield(L, 3, "wind") == LUA_TNUMBER) World.Wind = lua_tonumber(L, -1);
     if (lua_getfield(L, 3, "gravity") == LUA_TNUMBER) World.Gravity = lua_tonumber(L, -1);
     lua_pop(L, 3);
@@ -1117,6 +1127,7 @@ int AiShotPath(lua_State* L) {
     World.WaterY = Map.Rules.WaterY;
     World.Wind = lua_tonumber(L, -1);
     lua_pop(L, 5);
+    Fraction(L, 1, &World);
     std::vector<double> Points;
     Shot::Path(LandOf(Map), World, Weapon, {X, Y}, Aim, Power, Facing, &Points);
     lua_createtable(L, static_cast<int>(Points.size() / 2), 0);

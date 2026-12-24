@@ -12,10 +12,12 @@ local worms = require("worms")
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel") }
+M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
+    require("action_blast") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
-M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2 }
+-- The last three are the ways through land for a worm with no shot and no walk: the torch across, the drill down, and the bazooka when neither will do.
+M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 }
 M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
@@ -32,6 +34,8 @@ function M.preference(worm, action)
     -- "wkai=brain-bomb" is the bombing run's test: no other attack is used, and a worm with no run to fly may still fly somewhere better.
     -- "wkai=brain-tunnel" is the blow torch's test: nothing else is used, and a worm without a torch is given one.
     if ai.arg("wkai") == "brain-tunnel" then return action.name == "tunnel" and 1 or 0 end
+    -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
+    if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 })[action.name] or 0 end
     if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end
     return M.preferences[action.name] or 0
 end

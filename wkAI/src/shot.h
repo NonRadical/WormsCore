@@ -21,13 +21,14 @@ struct FLand {
     //Optional W*H bytes, zeroed for each new map, where Touching keeps its answers (1 clear, 2 touching).
     uint8_t* Memo = nullptr;
     bool Solid(int X, int Y) const { return X >= 0 && Y >= 0 && X < W && Y < H && (Cells[static_cast<size_t>(Y) * W + X] & Nav::ECell::Solid) != 0; }
-    //Whether a bouncing weapon at this pixel touches land: it is a blob 3 pixels in radius.
+    //Whether a bouncing weapon at this pixel touches land: its mask is a box 7 wide and 5 high (read from a grenade in the game).
     bool Touching(int X, int Y) const;
 };
 
 struct FWorld {
     double Gravity = 0.24, Wind = 0; //Pixels per frame, per frame.
     int WaterY = 0x7FFFFFF;
+    double FracX = 0, FracY = 0; //The part of a pixel the shooter stands past its whole position: a thrown weapon starts exactly there.
 };
 
 struct FResult {
