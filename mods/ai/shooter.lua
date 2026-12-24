@@ -13,6 +13,8 @@ M.max_targets = 2      -- Enemies tried per firing spot, nearest first.
 M.spot_step = 12       -- Pixels between the spots asked of a reach.
 M.spots_per_frame = 1  -- Firing spots rated in one frame of planning.
 M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
+M.graze_penalty = 0.3  -- Hit quality a shot loses for passing close by land in flight.
+M.bounce_penalty = 0.2 -- Hit quality a grenade loses for each bounce after the first: every bounce is a place the real flight can leave the plan.
 M.repro_off = 20       -- Pixels off its plan at which a shot is kept as a repro record.
 M.attack_share = 0.6   -- What a perfect hit is worth by itself; the rest of the score is the retreat spot's.
 M.fire_seconds = 3     -- Turn time kept for aiming and firing after the move to the firing spot.
@@ -20,6 +22,9 @@ M.retreat_percent = 60 -- Share of the retreat time the retreat is planned with.
 M.settle_frames = 15   -- Frames the worm must stand still before it fires.
 M.use_tries = 25       -- Frames the weapon is tried for.
 M.trace = false        -- Log every frame of the shot.
+-- What became of a shot tried from a firing spot, as the notes name it.
+M.reasons = { no_flight = "with no flight that stays on the map", misses = "going off too far from the target", too_close = "going off too near the shooter",
+    ally = "going off by a team mate", late = "spots too far to get to" }
 M.verbose = true       -- Log where each shot was last seen against where it was planned to go off.
 
 local watched -- The shot being followed: { weapon, planned = {x, y}, last = {x, y} }.
@@ -27,6 +32,7 @@ local watched -- The shot being followed: { weapon, planned = {x, y}, last = {x,
 wa.on.missile_frame(function(m)
     if not watched or m.weapon ~= watched.weapon then return end
     watched.last = { x = m.x, y = m.y }
+    if #watched.real < 400 then watched.real[#watched.real + 1] = { math.floor(m.x), math.floor(m.y) } end
     if m.phase ~= "post" then return end
     watched.frames = (watched.frames or 0) + 1
     local model = watched.path and watched.path[watched.frames]
@@ -65,7 +71,7 @@ local function report()
         local off = scoring.distance(watched.planned, watched.last)
         if ai.repro and off > M.repro_off then
             ai.repro("shot_off", { weapon = watched.weapon, from = watched.from, planned = watched.planned, last = { x = math.floor(watched.last.x), y = math.floor(watched.last.y) }, off = off,
-                shot = watched.shot, wind = watched.wind })
+                shot = watched.shot, wind = watched.wind, path = watched.path, real = watched.real }, true)
         end
     end
     watched = nil
@@ -106,14 +112,21 @@ function M.action(config)
     end
 
     -- The best shot from a position at any of the nearest enemies, with its hit quality; nil when none is worth it.
-    local function aim(from, turn)
+    -- `tried` (optional) gets one entry per target saying how its shot came out, for the notes and repro records.
+    local function aim(from, turn, tried)
         local best
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
             local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind() })
+            local why = "no_flight"
             if shot then
-                local hit = 1 - shot.miss / config.hurts_within
-                local safe = scoring.distance(shot, from) >= config.keep_clear and not near_any(turn.allies, shot, config.keep_clear)
-                if safe and hit >= M.min_hit and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
+                -- A shot that passes close by land on its way is worth less: the real one may clip it.
+                local hit = 1 - shot.miss / config.hurts_within - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
+                why = hit < M.min_hit and "misses" or scoring.distance(shot, from) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
+                if why == "ok" and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
+            end
+            if tried then
+                tried[#tried + 1] = { target = target.id, distance = math.floor(scoring.distance(from, target)), sees = nav.sees(from, target), why = why,
+                    miss = shot and math.floor(shot.miss), x = shot and shot.x, y = shot and shot.y }
             end
         end
         return best
@@ -121,7 +134,7 @@ function M.action(config)
     A.aim = aim
 
     function A.evaluator(turn)
-        local E = { plan = nil, note = "" }
+        local E = { plan = nil, note = "", info = { spots = {} }, why = {} }
         local retreat_seconds = math.max(ai.turn_status():retreat_time(false) or 3, 1) * M.retreat_percent / 100
 
         local reach, queue, via, best
@@ -130,7 +143,13 @@ function M.action(config)
         -- Rates one firing spot: the hit quality of its best shot plus the retreat spot's score.
         local function try(spot)
             local frames_left = (ai.turn_status():time_remaining() - M.fire_seconds) * 50
-            local found = (spot.frames or 0) <= frames_left and aim(spot, turn)
+            local entry = { x = spot.x, y = spot.y, frames = spot.frames or 0, via = via, shots = {} }
+            E.info.spots[#E.info.spots + 1] = entry
+            local late = (spot.frames or 0) > frames_left
+            entry.late = late or nil
+            local found = not late and aim(spot, turn, entry.shots)
+            for _, shot in ipairs(entry.shots) do E.why[shot.why] = (E.why[shot.why] or 0) + 1 end
+            if late then E.why.late = (E.why.late or 0) + 1 end
             if not found then return end
             local blast = found.shot
             local retreat, retreat_score = scoring.best(nav.reach(point(spot), { seconds = retreat_seconds }).ground:spots(M.spot_step), turn.enemies,
@@ -172,7 +191,13 @@ function M.action(config)
             end
             local plan = best
             if not plan then
-                self.note = "no firing spot with a shot at an enemy"
+                -- What became of the shots tried says why: mostly out of range, behind land, or too near to be safe.
+                local parts = {}
+                for _, name in ipairs({ "no_flight", "misses", "too_close", "ally", "late" }) do
+                    if self.why[name] then parts[#parts + 1] = string.format("%d %s", self.why[name], M.reasons[name]) end
+                end
+                self.info.why = self.why
+                self.note = string.format("no firing spot with a shot at an enemy from %d spots (%s)", #self.info.spots, #parts > 0 and table.concat(parts, ", ") or "nothing tried")
                 return 0
             end
             plan.reach = reach
@@ -232,7 +257,9 @@ function M.action(config)
                             if ok then
                                 t.ok = true
                                 if M.verbose then
-                                    watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y }, from = { x = at.x, y = at.y }, shot = shot, wind = wa.world.wind() }
+                                    watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y }, from = { x = at.x, y = at.y }, shot = shot, wind = wa.world.wind(), real = {} }
+                                    -- The land as it is before the shot, for the record of one that goes wrong.
+                                    if ai.repro_mark then ai.repro_mark() end
                                     watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                 end
                                 return "charge"

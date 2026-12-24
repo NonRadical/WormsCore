@@ -1001,6 +1001,8 @@ int AiShot(lua_State* L) {
     lua_setfield(L, -2, "aim");
     lua_pushnumber(L, Result.Power);
     lua_setfield(L, -2, "power");
+    lua_pushboolean(L, Result.bGrazes);
+    lua_setfield(L, -2, "grazes");
     lua_pushnumber(L, Result.Miss);
     lua_setfield(L, -2, "miss");
     SetInt(L, "facing", Result.Facing);

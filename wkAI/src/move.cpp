@@ -21,6 +21,7 @@ const int WalkStuckFrames = 50;  //Frames without a pixel gained before the way 
 const int EdgeOvershoot = 12;    //A worm still on the ground this far past a drop's start did not drop.
 const int SettleFrames = 5, AirFrames = 500, JumpRetryFrames = 30;
 const int MaxReplans = 6, NotReadyFrames = 150;
+const int MaxSameSpot = 2; //Plans in a row from one spot before the move gives up.
 const int JetStartFrames = 25;
 const int MaxHoldFrames = 150;      //Frames a worm hovers at a drop point before it flies on by itself.
 const float HoldGain = 0.15f;       //Speed wanted per pixel from the point held.
@@ -343,6 +344,7 @@ struct FMoveState {
     int Still = 0, LastX = 0, LastY = 0; //Frames the worm has rested on the ground without moving.
     int WalkSeenX = 0, WalkStuck = 0, WalkDir = 0, Reversals = 0;
     bool bLeftGround = false, bRetried = false;
+    int ReplanX = 0, ReplanY = 0, SameSpot = 0; //Where the way was last planned again, and how often in a row from there.
     Nav::FBans Bans;       //Moves that went wrong in this move: the way is not planned through them again.
     const char* Pending = ""; //Why the move fails when no way is found after a flight went wrong.
     int FuelStart = 0, FuelUsed = 0;
@@ -652,6 +654,11 @@ void Tick(FMoveState* Move) {
         Press(Worm, false, false, false);
         if (Move->Still < 3 && ++Move->Wait <= AirFrames) return;
         if (!Move->bReplan || Move->Replans >= MaxReplans) return Fail(Move, *Move->Pending ? Move->Pending : Move->bReplan ? "stuck" : "blocked");
+        //Planning again from the very spot of the last plan got the worm nowhere: more of the same will not either.
+        if (Move->Replans > 0 && X == Move->ReplanX && Y == Move->ReplanY && ++Move->SameSpot >= MaxSameSpot) return Fail(Move, *Move->Pending ? Move->Pending : "stuck");
+        if (X != Move->ReplanX || Y != Move->ReplanY) Move->SameSpot = 0;
+        Move->ReplanX = X;
+        Move->ReplanY = Y;
         FMovePlan Again;
         int Result = PlanGround(X, Y, Move->Plan.Target.X, Move->Plan.Target.Y, Move->bLethal, &Again, &Move->Bans);
         if (Result == 1) {

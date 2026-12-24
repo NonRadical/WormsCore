@@ -12,7 +12,7 @@
 
 namespace {
 const int MaxRecords = 400; //Records kept in one run of the game.
-const int MaxDepth = 6;     //Levels of a Lua table that are written.
+const int MaxDepth = 12;    //Levels of a Lua table that are written.
 
 int bOn = -1;
 int Records = 0;
@@ -82,6 +82,8 @@ void SaveLand(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, int Count, 
     }
     Land.Facts += "]";
 }
+
+FLand Marked; //The land at the last ai.repro_mark().
 
 void WriteString(std::string& Out, const char* Text) {
     Out += '"';
@@ -166,8 +168,16 @@ int AiRepro(lua_State* L) {
     std::string Data;
     if (lua_gettop(L) >= 2) WriteValue(L, 2, Data, 0);
     else Data = "null";
-    Repro(Kind, Data);
+    Repro(Kind, Data, lua_toboolean(L, 3) != 0);
     lua_pushboolean(L, 1);
+    return 1;
+}
+
+//ai.repro_mark(): keeps the land as it is now for a later ai.repro(kind, data, true).
+int AiReproMark(lua_State* L) {
+    bool bKept = ReproOn() && Prepare() && UseMap(SaveLand, &Marked);
+    if (!bKept) Marked = FLand();
+    lua_pushboolean(L, bKept);
     return 1;
 }
 }
@@ -177,10 +187,11 @@ bool ReproOn() {
     return bOn != 0;
 }
 
-void Repro(const char* Kind, const std::string& Data) {
+void Repro(const char* Kind, const std::string& Data, bool bMarked) {
     if (!ReproOn() || Records >= MaxRecords || !Prepare()) return;
     FLand Land;
-    if (!UseMap(SaveLand, &Land)) Land.Facts = "\"hazards\":[],\"obstacles\":[]";
+    if (bMarked && !Marked.Name.empty()) Land = Marked;
+    else if (!UseMap(SaveLand, &Land)) Land.Facts = "\"hazards\":[],\"obstacles\":[]";
     char Path[MAX_PATH];
     sprintf_s(Path, "%s\\repro.jsonl", Folder);
     FILE* File = nullptr;
@@ -194,4 +205,6 @@ void Repro(const char* Kind, const std::string& Data) {
 void OpenRepro(lua_State* L) {
     lua_pushcfunction(L, AiRepro);
     lua_setfield(L, -2, "repro");
+    lua_pushcfunction(L, AiReproMark);
+    lua_setfield(L, -2, "repro_mark");
 }

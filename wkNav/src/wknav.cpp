@@ -47,6 +47,7 @@ const int Layers = 32, MaxObstacles = 256, MaxHazards = 320, MaxEyes = 64;
 //A mine goes off when a worm's position is within its range (|dx| + |dy|, routine 0x507140, range at mine+0x120).
 //A flame (kind 0x18, not in the collision layers) burns what is within a box around it (0x54FAD0): 5 px plus 15 times its size at +0x34.
 const int KindMine = 8, KindCrate = 15, KindFire = 0x18;
+const int OverlapX = 9, OverlapY = 16; //Another worm this near the one with the turn overlaps it, and is not stamped.
 const DWORD MineRange = 0x120, FireX = 0x40, FireY = 0x44, FireSize = 0x34, FireAlive = 0x6C;
 const DWORD RuntimeRoot = 0x8, EntityChildCount = 0x10, EntityChildren = 0x14; //The entity tree, where the flames are found.
 const int HazardMargin = 2; //Pixels added around a flame's zone.
@@ -213,6 +214,10 @@ bool ReadView(FView* Out) {
                 if (!Object) continue;
                 const int Kind = Field<int>(Object, EntityKind);
                 if (Kind == KindWorm && Field<int>(Object, WormTurn)) continue;
+                //A worm standing in the one with the turn would leave it no place to stand: the two walk apart freely in the game.
+                if (Kind == KindWorm && V.bWorm && abs(static_cast<int>((Field<long>(Object, EntityX) - V.WormX) >> 16)) < OverlapX
+                    && abs(static_cast<int>((Field<long>(Object, EntityY) - V.WormY) >> 16)) < OverlapY)
+                    continue;
                 if (Kind == KindCrate) continue;
                 if (Kind == KindMine) {
                     int Range = Field<int>(Object, MineRange);

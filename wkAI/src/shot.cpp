@@ -26,7 +26,11 @@ const double RestSpeed = 0.3;     //A bounce slower than this leaves the weapon 
 const int FuseFrames = 50, MaxFuse = 5;
 const int MaxFrames = 600;        //A shot still in the air after this long is given up.
 const int Clearance = 3;          //Pixels of land-free room a shot that goes off on contact is flown with.
-const double BounceCost = 3;      //Pixels of miss each bounce counts as: bounces are where the real flight leaves the model.
+const int GrazeWithin = 7;        //Pixels from land at which a shot in flight is passing too close: two real shells clipped land the model cleared by less.
+const int GrazeFrom = 24;         //Pixels from the shooter before that is looked at, since the ground it stands on is always near.
+const int GrazeBefore = 20;       //Pixels before where it goes off that it stops being looked at.
+const double GrazeCost = 30;      //Pixels of miss a grazing shot counts as when tries are compared.
+const double BounceCost = 10;     //Pixels of miss each bounce counts as: bounces are where the real flight leaves the model (four grenades went 50 to 290 px off from their first bounce on).
 const double FrameCost = 0.02;    //Pixels of miss each frame of flight counts as, to prefer the flatter of two equal shots.
 
 struct FDir { double X, Y; };
@@ -47,6 +51,11 @@ bool Touches(const FLand& Grid, double X, double Y) {
     return Solid(Grid, X, Y) || Solid(Grid, X - Clearance, Y) || Solid(Grid, X + Clearance, Y) || Solid(Grid, X, Y - Clearance) || Solid(Grid, X, Y + Clearance);
 }
 
+bool Near(const FLand& Grid, double X, double Y, int R) {
+    return Solid(Grid, X - R, Y) || Solid(Grid, X + R, Y) || Solid(Grid, X, Y - R) || Solid(Grid, X, Y + R) || Solid(Grid, X - R * 0.7, Y - R * 0.7) || Solid(Grid, X + R * 0.7, Y - R * 0.7)
+           || Solid(Grid, X - R * 0.7, Y + R * 0.7) || Solid(Grid, X + R * 0.7, Y + R * 0.7);
+}
+
 bool Lost(const FLand& Grid, const FWorld& World, double X, double Y) {
     return X < 0 || X >= Grid.W || Y >= World.WaterY || Y >= Grid.H;
 }
@@ -60,6 +69,8 @@ bool FlyContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, N
     FDir Dir = Direction(Aim, Facing);
     double X = From.X + Dir.X * Weapon.Start, Y = From.Y + Dir.Y * Weapon.Start;
     double VX = Dir.X * FullSpeed * Power, VY = Dir.Y * FullSpeed * Power;
+    double NearX = 0, NearY = 0;
+    bool bNear = false, bGrazed = false;
     for (int Frame = 1; Frame <= MaxFrames; ++Frame) {
         if (Weapon.bWind) VX += World.Wind;
         VY += World.Gravity;
@@ -69,10 +80,17 @@ bool FlyContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, N
             X += VX / Steps;
             Y += VY / Steps;
             if (Lost(Grid, World, X, Y)) return false;
-            if (!Touches(Grid, X, Y)) continue;
+            if (!Touches(Grid, X, Y)) {
+                //The last place it passed close by land, once it is well away from the shooter.
+                if (std::hypot(X - From.X, Y - From.Y) >= GrazeFrom && Near(Grid, X, Y, GrazeWithin)) NearX = X, NearY = Y, bNear = true;
+                else if (bNear && std::hypot(X - NearX, Y - NearY) > GrazeBefore) bGrazed = true;
+                continue;
+            }
             Out->X = X;
             Out->Y = Y;
             Out->Frames = Frame;
+            //Close to land and then clear of it again: land passed in flight, not the land it ends on.
+            Out->bGrazes = bGrazed;
             return true;
         }
         if (Path) Path->insert(Path->end(), {X, Y});
@@ -138,7 +156,7 @@ struct FBest {
     bool bFound = false;
     void Offer(const FResult& R, Nav::FPoint Target, double Aim, double Power, int Facing) {
         double Miss = Distance(R.X, R.Y, Target);
-        double Offered = Miss + R.Bounces * BounceCost + R.Frames * FrameCost;
+        double Offered = Miss + R.Bounces * BounceCost + R.Frames * FrameCost + (R.bGrazes ? GrazeCost : 0);
         if (bFound && Offered >= Cost) return;
         bFound = true;
         Cost = Offered;

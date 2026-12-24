@@ -38,6 +38,7 @@ struct FResult {
     double X = 0, Y = 0;       //Where it goes off.
     double Miss = 0;           //Pixels from there to the target.
     int Bounces = 0;
+    bool bGrazes = false;      //It passes close by land on the way: the real flight may clip it.
 };
 
 //Where the solver's model has a shot on each frame (x, y pairs), to compare with the real flight.

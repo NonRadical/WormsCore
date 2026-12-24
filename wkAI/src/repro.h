@@ -16,6 +16,7 @@ bool UseMap(void (*Use)(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, i
 bool ReproOn();
 //Appends one record to wkAI\repro\repro.jsonl beside WA.exe, and saves the land it happened on unless that land is already there.
 //Data is a JSON value.
-void Repro(const char* Kind, const std::string& Data);
+//With bMarked the record gets the land as it was at the last ai.repro_mark(), for a failure only known after the land changed (a shot).
+void Repro(const char* Kind, const std::string& Data, bool bMarked = false);
 //Adds `repro` to the table on top of the stack (the `ai` table).
 void OpenRepro(lua_State* L);

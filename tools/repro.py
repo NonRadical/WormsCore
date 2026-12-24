@@ -4,7 +4,7 @@
 #       --at x,y[,r] shows only the land within r pixels (default 80) of that point, at 6x
 #   repro.py grid <n>                    the path of the record's land file, as navtest reads it
 #   repro.py clear                       deletes the records and land files
-# In the picture land is brown, water blue, hazard zones dark red; stamped obstacles are outlined (oil drum red, worm light blue); each position is a coloured cross, named in the legend that is printed.
+# In the picture land is brown, water blue, hazard zones dark red; stamped obstacles are outlined (oil drum red, worm light blue); a shot's flight is a line of dots (the model's yellow, the real one light blue); each position is a coloured cross, named in the legend that is printed.
 import json, os, struct, sys, zlib
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import config
@@ -51,8 +51,11 @@ def png(path, w, h, rgb):
 
 def show(row, at, out):
     print(json.dumps(row, indent=1))
+    # A shot's flights are drawn as lines of dots, not as positions: the model's in yellow, the real one in light blue.
+    data = dict(row["data"] or {})
+    flights = [(data.pop("path", None), (255, 230, 60)), (data.pop("real", None), (90, 220, 255))]
     found = []
-    points(row["data"], "", found)
+    points(data, "", found)
     if not found or not row["grid"]: return
     blob = open(os.path.join(FOLDER, row["grid"]), "rb").read()
     gw, gh, stride, bpp, water = struct.unpack("<5i", blob[:20])
@@ -87,6 +90,13 @@ def show(row, at, out):
             dot((left - x0) * scale, py, colour)
             dot((right + 1 - x0) * scale - 1, py, colour)
         if x0 <= ox < x1 and y0 <= oy < y1: print("obstacle: %s at %d,%d%s" % ("oil drum" if kind == 30 else "worm" if kind == 18 else "kind %d" % kind, ox, oy, " (worm %d)" % worm if worm else ""))
+    for flight, colour in flights:
+        for p in flight or []:
+            fx, fy = (p["x"], p["y"]) if isinstance(p, dict) else p
+            cx, cy = (int(fx) - x0) * scale + scale // 2, (int(fy) - y0) * scale + scale // 2
+            for k in (-1, 0, 1):
+                dot(cx + k, cy, colour)
+                dot(cx, cy + k, colour)
     # Positions that are the same point share one cross.
     seen = {}
     for name, x, y in found: seen.setdefault((x, y), []).append(name)

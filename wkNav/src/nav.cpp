@@ -19,6 +19,7 @@ FBody DefaultBody() {
 
 namespace {
 const int GroundNear = 4; //A jumping worm with land this near under it is taking off or landing.
+const int SunkWithin = 16; //Pixels above a worm its standing position is looked for, for one sunk into the floor.
 const int BanWithin = 3; //Pixels a link's start may be from a banned one and still be it.
 
 int Mul16(int A, int B) {
@@ -472,6 +473,8 @@ FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalD
     for (int Dy : Near)
         if (Start < 0) Start = Map.Platform(X, Y + Dy);
     for (int Dy = 3; Dy <= 12 && Start < 0 && Map.IsFree(X, Y + Dy); ++Dy) Start = Map.Platform(X, Y + Dy);
+    //A worm that has just dug with the blow torch sits lower than any standing position: it walks up out of the floor it sank into.
+    for (int Dy = 3; Dy <= SunkWithin && Start < 0; ++Dy) Start = Map.Platform(X, Y - Dy);
     const int Limit = Map.LimitFrames(Seconds);
     std::vector<FStart> Starts;
     if (Start >= 0) Starts.push_back({Start, X, 0});
