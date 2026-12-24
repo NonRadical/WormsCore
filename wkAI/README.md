@@ -28,7 +28,7 @@ end, { msgs = { wa.msg.FRAME_FINISH } })
 ```
 
 - Anywhere a position is wanted, pass a WormForge worm or `{x=, y=}`.
-- `mods/ai` in this workspace is such a pack: `init.lua` calls a script's `on_turn(worm)` and `on_frame(worm)`; `selftest.lua` and `movetest.lua` are test scripts, and `brain.lua` is a worm's turn as a state machine (see The turn machine).
+- `mods/ai` in this workspace is such a pack: it takes the place of the stock computer player: `init.lua` calls `ai.replace_cpu(true)` and then a script's `on_turn(worm)` and `on_frame(worm)` for each worm of a computer team (players' worms are left alone; the script is `brain.lua` unless `wkai=<name>` on the command line picks another); `selftest.lua` and `movetest.lua` are test scripts, and `brain.lua` is a worm's turn as a state machine (see The turn machine).
 
 ## The `ai` table
 
@@ -41,6 +41,8 @@ end, { msgs = { wa.msg.FRAME_FINISH } })
 | `ai.usable_in_flight(weapon)` | Whether a worm in flight may use it. |
 | `ai.turn_status()` | An object that reads the turn when asked: `status:time_remaining()` is the seconds the worm still has (the retreat time once a weapon use has started it, otherwise the turn clock; nil outside a match) and `status:is_in_retreat_time()` says which; `status:retreat_time(flying)` is the retreat the scheme gives after a weapon use, in seconds (`flying` true or false picks the value for a worm in the air or on the ground; left out, it goes by the worm with the turn). |
 | `ai.arg(name)` | The value of `name=value` on the game's command line, or nil. |
+| `ai.is_cpu(worm)` | True when the worm's team is played by the computer. |
+| `ai.replace_cpu(on)` | Switches the stock computer player off (or back on) for this match, so a pack can move its worms. It is on again at the next match. |
 | `ai.clock_ms()` | Milliseconds on the machine's clock, for timing a script only. |
 
 ## Navigation
@@ -109,6 +111,7 @@ local move = reach.ground:move_to(spot, {      -- or reach.air:move_to
     replan          = true,    -- plan the way again when the worm ends up off it
     face            = nil,     -- "left", "right", or a worm or position to face on arrival
     on_done         = nil,     -- function(move), called from ai.tick() once it is done or has failed
+    hold_at_drop    = false,   -- with a drop point: hover over it until move:release() (150 frames at most)
 })
 
 function on_frame(worm)
@@ -135,6 +138,7 @@ end
 | `move:cancel()` | Stops it. The worm settles where it is; `on_done` is not called. |
 
 | `move.drop` / `move.at_drop` | With a drop point: where it is, and true once the worm has got to it. |
+| `move.holding` / `move:release()` | With `hold_at_drop`: true while the worm hovers over the drop point, and the call that lets the flight go on. A weapon let go in flight keeps the worm's speed, so drop it from the hover. |
 
 Reasons: `unreachable` (the spot is not in the set), `turn_over`, `hurt` (thrown by a blast, dying, drowning, frozen), `late`, `blocked` (no way is left), `stuck`, `fuel` (the pack ran dry), `no_jetpack`.
 
@@ -214,7 +218,7 @@ if move.at_drop and not dropped then dropped = ai.use(worm, "dynamite") end
 
 ```
 turn
-  await_ready            the worm rests and nav.ready() is true
+  await_ready            the worm rests and nav.ready() is true, then a pause of 1 to 2 seconds
   planning               picks an action, which builds the states inside execute
   execute
     jetpack_attack       approach -> drop -> retreat
@@ -230,7 +234,8 @@ Planning:
 4. The winner's `evaluator:build()` returns `{initial, states}` made from its plan. They go inside `execute` under the action's name and the machine enters them.
 
 - An action is one module (`action_<name>.lua`). Its plan holds whatever it needs for the turn: its target, its reach, its spot. To add one, write the module, add it to `M.actions` and give it a preference.
-- `jetpack_attack`: for the nearest enemies, a reach through a drop point above each and the best retreat spot outside the blast, then one move; dynamite is let go at `move.at_drop`. Its evaluation is half for the attack and half the retreat spot's score.
+- Every action's states run as move, pause, use the weapon, pause, retreat, so a turn reads like a person's. `pause.lua` holds the lengths, random within a range (`wa.random`) and in frames; `pause.enabled = false` switches them off.
+- `jetpack_attack`: for the nearest enemies, a reach through a drop point above each and the best retreat spot outside the blast, then one move with `hold_at_drop`: the worm hovers over the target until it has no sideways speed (dynamite keeps the worm's speed when let go), drops, and flies on. Its evaluation is half for the attack and half the retreat spot's score.
 - `bazooka` and `grenade` (both made by `shooter.lua`): a firing spot with a shot at one of the nearest enemies, looked for among the spots the worm can walk and jump to and, only when none of those gives a shot, among the spots it can fly to; then go there, work the shot out again from where the worm stands, fire, and once the retreat time runs walk to the best scoring spot it allows. The evaluation is 0.6 for how near the target the shot goes off plus 0.4 times the retreat spot's score.
 - `jetpack`: flies to the best scoring spot. Its evaluation is how much better that spot is than where the worm stands, and 0 under a margin.
 - `scoring.lua` rates a spot from 0 to 1: a quarter for distance from the nearest enemy up to a cap, three quarters for a spot no enemy has a straight line to. It is a starting point, meant to be replaced.

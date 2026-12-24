@@ -3,6 +3,7 @@
 -- An evaluator has evaluate(), which returns a score from 0 to 1 and keeps the best plan it found in `plan`, and build(), which makes the execute states from that plan.
 -- evaluate() is called once a frame until it returns a number, so one that has more to do than fits a frame returns nil and goes on at the next call.
 
+local pause = require("pause")
 local scoring = require("scoring")
 
 local M = { name = "jetpack_attack" }
@@ -12,6 +13,8 @@ M.heights = { 40, 60, 90, 130 } -- Pixels above the target tried for the drop po
 M.max_targets = 4               -- Only the nearest enemies are planned for.
 M.attack_share = 0.5            -- What a drop on an enemy is worth by itself; the rest of the score is the retreat spot's.
 M.drop_tries = 10               -- Frames the drop is tried for at the drop point.
+M.steady_speed = 0.1            -- Pixels a frame sideways under which the worm counts as hovering: dynamite keeps the worm's speed when let go.
+M.steady_frames = 80            -- The drop is made after this many frames at the drop point even when the worm still drifts.
 
 -- Whether the worm has what the action needs; false comes with the reason.
 function M.usable(turn)
@@ -76,11 +79,24 @@ function M.evaluator(turn)
                 -- Flying to the drop point.
                 approach = {
                     enter = function(t)
-                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0 })
+                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0, hold_at_drop = true })
                     end,
                     update = function(t)
                         if not plan.move.running then return failed(t) end
-                        if plan.move.at_drop then return "drop" end
+                        if plan.move.at_drop then return "steady" end
+                    end,
+                },
+                -- Hovering over the target until the worm no longer moves sideways, so the dynamite falls straight.
+                steady = {
+                    enter = function() plan.hovered, plan.wait = 0, pause.frames(pause.before_drop) end,
+                    update = function(t)
+                        if not plan.move.running then return failed(t) end
+                        plan.hovered = plan.hovered + 1
+                        local still = math.abs(t.worm.vx) <= M.steady_speed
+                        if (still and plan.hovered >= plan.wait) or plan.hovered >= M.steady_frames or not plan.move.holding then
+                            plan.drop_speed = t.worm.vx
+                            return "drop"
+                        end
                     end,
                 },
                 -- At the drop point: let the weapon go.
@@ -91,7 +107,7 @@ function M.evaluator(turn)
                         local ok, why = ai.use(t.worm, M.weapon)
                         if ok then
                             plan.dropped_at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
-                            return "retreat"
+                            return "watch"
                         end
                         plan.tries = plan.tries + 1
                         if why ~= "busy" or plan.tries >= M.drop_tries then
@@ -101,14 +117,17 @@ function M.evaluator(turn)
                         end
                     end,
                 },
+                watch = pause.state(pause.after_drop, "retreat"),
                 -- Flying on to the spot, and any ground moves after the landing.
                 retreat = {
+                    enter = function() plan.move:release() end,
                     update = function(t)
                         if plan.move.running then return end
                         if plan.move.status ~= "done" then return failed(t) end
                         if plan.dropped_at then
                             t.ok = true
-                            t.result = string.format("dropped %s at %d,%d and reached the spot", M.weapon, plan.dropped_at.x, plan.dropped_at.y)
+                            t.result = string.format("dropped %s at %d,%d (%d px across from worm %d, sideways speed %.2f) and reached the spot", M.weapon, plan.dropped_at.x, plan.dropped_at.y,
+                                math.floor(math.abs(plan.dropped_at.x - plan.target.x)), plan.target.id, plan.drop_speed or 0)
                         else
                             t.result = "reached the spot, but the drop was refused (" .. tostring(plan.refused) .. ")"
                         end

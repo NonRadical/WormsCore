@@ -5,7 +5,7 @@
 //Scenario cpu-vs-cpu: both teams are played by the computer.
 //Scenario flight: no computer, the worm whose turn it is flies its jet pack along a flight planned by wkNav.dll.
 //In flight "wkto=x,y" names the landing (otherwise wkNav picks one) and the outcome goes to the log as RESULT.
-//Scenario ai: no computer and no pilot either, the worms are left to AI packs (wkAI.dll).
+//Scenario ai: both teams are the computer's and nothing is flown here, for the AI packs that take the computer's place (wkAI.dll).
 //In flight "wkruns=n" does it n times in one launch: each match is ended and a new quick game started.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -111,10 +111,10 @@ void BeforeMatch() {
             Logf("team %d \"%s\": %d worms -> %d", I + 1, Name, Team[TeamWormCount], WormsPerTeam);
             Team[TeamWormCount] = static_cast<BYTE>(WormsPerTeam);
         }
-        if ((strcmp(Scenario, "flight") == 0 || strcmp(Scenario, "ai") == 0) && Owner < 0) {
+        if (strcmp(Scenario, "flight") == 0 && Owner < 0) {
             Team[0] = 0;
             Logf("team %d \"%s\": computer -> player (nobody plays it)", I + 1, Name);
-        } else if (strcmp(Scenario, "cpu-vs-cpu") == 0 && Owner >= 0) {
+        } else if ((strcmp(Scenario, "cpu-vs-cpu") == 0 || strcmp(Scenario, "ai") == 0) && Owner >= 0) {
             Team[0] = static_cast<BYTE>(-Level * CpuPercentPerLevel);
             Logf("team %d \"%s\": player -> computer level %d", I + 1, Name, Level);
         } else {

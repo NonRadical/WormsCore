@@ -2,6 +2,7 @@
 -- Firing spots are looked for among the spots the worm can walk and jump to first, and only when none gives a shot among those it can fly to.
 -- The shot itself is worked out by ai.shot, which flies tries through the land.
 
+local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
 
@@ -201,10 +202,11 @@ function M.action(config)
                             else plan.move = plan.reach.ground:move_to(plan.spot) end
                         end,
                         update = function(t)
-                            if not plan.move or plan.move.status == "done" then return "fire" end
+                            if not plan.move or plan.move.status == "done" then return "aim" end
                             if not plan.move.running then return failed(t, "move to the firing spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
                         end,
                     },
+                    aim = pause.state(pause.before_action, "fire"),
                     -- Standing at the firing spot: the shot is worked out again from where the worm really is.
                     fire = {
                         enter = function(t) plan.still, plan.tries, plan.at = 0, 0, point(t.worm) end,
@@ -226,12 +228,13 @@ function M.action(config)
                                     watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y } }
                                     watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                 end
-                                return "retreat"
+                                return "watch"
                             end
                             plan.tries = plan.tries + 1
                             if why ~= "busy" or plan.tries >= M.use_tries then return failed(t, config.weapon .. " refused (" .. tostring(why) .. ")") end
                         end,
                     },
+                    watch = pause.state(pause.after_action, "retreat"),
                     -- Fired: once the retreat time runs, walk to the best scoring spot it allows.
                     retreat = {
                         enter = function() plan.waited = 0 end,

@@ -1,13 +1,16 @@
 -- Scripts for computer-controlled worms. Needs wkAI.dll (declared in mod.toml), which adds the tables `nav` and `ai`.
--- Each script is a module with on_turn(worm) and on_frame(worm), called for the worm whose turn it is.
--- "wkai=<name>" on the command line picks the script: movetest, brain (brain-free lets worms fly without a jet pack in stock), otherwise the self test of the nav calls.
+-- It takes the place of the stock computer player: worms of computer teams are moved by a script here, players' worms are left alone.
+-- Each script is a module with on_turn(worm) and on_frame(worm), called for the computer's worm whose turn it is.
+-- "wkai=<name>" on the command line picks the script: brain (the default; brain-free lets worms fly without a jet pack in stock), movetest, shottest or selftest.
 
-local names = { movetest = "movetest", shottest = "shottest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain" }
-local script = require(names[ai.arg("wkai") or ""] or "selftest")
+local names = { movetest = "movetest", shottest = "shottest", selftest = "selftest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain" }
+local script = require(names[ai.arg("wkai") or ""] or "brain")
 local current
 
+ai.replace_cpu(true)
+
 wa.on.worm_message(function(worm, msg)
-  if not worm.turn then return end
+  if not worm.turn or not ai.is_cpu(worm) then return end
   if worm.id ~= current then
     current = worm.id
     script.on_turn(worm)

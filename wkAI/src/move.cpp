@@ -21,6 +21,9 @@ const int EdgeOvershoot = 12;    //A worm still on the ground this far past a dr
 const int SettleFrames = 5, AirFrames = 500, JumpRetryFrames = 30;
 const int MaxReplans = 6, NotReadyFrames = 150;
 const int JetStartFrames = 25;
+const int MaxHoldFrames = 150;      //Frames a worm hovers at a drop point before it flies on by itself.
+const float HoldGain = 0.15f;       //Speed wanted per pixel from the point held.
+const float HoldSpeed = 0.8f;       //The most speed used to get back to it.
 const float DropWithin = 8.0f; //Pixels from a planned drop point that count as being at it.
 
 //Flight: how the worm is steered.
@@ -61,6 +64,10 @@ struct FPilot {
     int PathCount = 0, Leg = 0, Flown = 0, Rested = 0;
     int Gate = -1; //A corner the worm must get to before any leg after it counts: a path that doubles back would otherwise be cut short.
     bool bLanding = false, bLinedUp = false;
+    bool bHoldAtGate = false; //Hover at the gate corner once there, until Release.
+    bool bHolding = false;
+    int Held = 0;
+    float HoldX = 0, HoldY = 0;
     float LastX = 0, LastY = 0, SeenX = 0, SeenY = 0;
     int Still = 0, EscapeLeft = 0, Escapes = 0; //Frames without moving in flight, frames left of a way out, ways out tried.
     const char* Why = "";
@@ -194,7 +201,7 @@ struct FPilot {
                 Press(Worm, Escapes % 2 == 1, false, false);
                 return EFlight::Flying;
             }
-            if (Flown > 20 && Still >= StuckFrames) {
+            if (!bHolding && Flown > 20 && Still >= StuckFrames) {
                 Still = 0;
                 if (fabsf(X - Path[PathCount - 1][0]) <= LandWithin && fabsf(Y - Path[PathCount - 1][1]) <= LandWithin + 4) {
                     bLanding = true;
@@ -217,9 +224,24 @@ struct FPilot {
             if (Gate >= 0) {
                 float GX = Path[Gate][0] - X, GY = Path[Gate][1] - Y;
                 if (Leg >= Gate || GX * GX + GY * GY <= DropWithin * DropWithin) {
+                    if (bHoldAtGate) {
+                        bHolding = true;
+                        HoldX = Path[Gate][0];
+                        HoldY = Path[Gate][1];
+                    }
                     Leg = Leg > Gate ? Leg : Gate;
                     Gate = -1;
                 }
+            }
+            //Hovering over the drop point, with no sideways speed, until the script lets go.
+            if (bHolding) {
+                if (++Held > MaxHoldFrames) bHolding = false;
+                float HVX = Field<int>(Worm, Game::EntityVX) / 65536.0f, HVY = Field<int>(Worm, Game::EntityVY) / 65536.0f;
+                float WantX = (HoldX - X) * HoldGain, WantY = (HoldY - Y) * HoldGain;
+                WantX = WantX > HoldSpeed ? HoldSpeed : WantX < -HoldSpeed ? -HoldSpeed : WantX;
+                WantY = WantY > HoldSpeed ? HoldSpeed : WantY < -HoldSpeed ? -HoldSpeed : WantY;
+                Press(Worm, HVY + GravityLead > WantY, HVX > WantX + 0.05f, HVX < WantX - 0.05f);
+                return EFlight::Flying;
             }
             float Along = 0;
             float Off = NearestOnPath(X, Y, Leg, Gate >= 0 ? Gate + 1 : Last + 1, &Leg, &Along);
@@ -308,6 +330,7 @@ struct FMoveState {
     const char* Reason = "";
     FMovePlan Plan;
     bool bLethal = false, bReplan = true, bFreeJet = false;
+    bool bHoldAtDrop = false; //Hover at the drop point until move:release().
     int Within = DefaultWithin;
     double Reserve = 0;
     int Face = 0;      //-1 or +1: the side to face on arrival.
@@ -530,7 +553,10 @@ void FlightFrame(FMoveState* Move) {
         Move->Pilot.Begin(Move->Plan.Flight);
         if (Move->Plan.bDrop) {
             Move->DropCorner = Move->Pilot.CornerAt(Move->Plan.DropX, Move->Plan.DropY);
-            if (Move->DropCorner > 0 && Move->DropCorner < Move->Pilot.PathCount - 2) Move->Pilot.Gate = Move->DropCorner;
+            if (Move->DropCorner > 0 && Move->DropCorner < Move->Pilot.PathCount - 2) {
+                Move->Pilot.Gate = Move->DropCorner;
+                Move->Pilot.bHoldAtGate = Move->bHoldAtDrop;
+            }
         }
         Move->Sub = 2;
         Logf("move: jet pack on, fuel %.2f, %d corners", Move->FuelStart / 65536.0, Move->Pilot.PathCount);
@@ -626,7 +652,9 @@ FMoveState* NewMove(lua_State* L, int OptionsIndex) {
         int FaceY = 0;
         if (lua_type(L, -1) == LUA_TSTRING) Move->Face = strcmp(lua_tostring(L, -1), "left") == 0 ? -1 : 1;
         else Move->bFaceAt = ToPosition(L, -1, &Move->FaceX, &FaceY);
-        lua_pop(L, 5);
+        lua_getfield(L, OptionsIndex, "hold_at_drop");
+        Move->bHoldAtDrop = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 6);
         if (lua_getfield(L, OptionsIndex, "on_done") == LUA_TFUNCTION) lua_setiuservalue(L, -2, 1);
         else lua_pop(L, 1);
     }
@@ -649,6 +677,14 @@ int MoveCancel(lua_State* L) {
     return 0;
 }
 
+//move:release(): ends the hover at the drop point; the flight goes on.
+int MoveRelease(lua_State* L) {
+    FMoveState* Move = static_cast<FMoveState*>(luaL_checkudata(L, 1, MoveType));
+    Move->Pilot.bHoldAtGate = false;
+    Move->Pilot.bHolding = false;
+    return 0;
+}
+
 int MoveIndex(lua_State* L) {
     FMoveState* Move = static_cast<FMoveState*>(luaL_checkudata(L, 1, MoveType));
     const char* Key = luaL_checkstring(L, 2);
@@ -663,6 +699,8 @@ int MoveIndex(lua_State* L) {
     else if (strcmp(Key, "replans") == 0) lua_pushinteger(L, Move->Replans);
     else if (strcmp(Key, "cancel") == 0) lua_pushcfunction(L, MoveCancel);
     else if (strcmp(Key, "at_drop") == 0) lua_pushboolean(L, Move->bAtDrop);
+    else if (strcmp(Key, "holding") == 0) lua_pushboolean(L, bRunning && Move->Pilot.bHolding);
+    else if (strcmp(Key, "release") == 0) lua_pushcfunction(L, MoveRelease);
     else if (strcmp(Key, "drop") == 0 && Move->Plan.bDrop) {
         lua_createtable(L, 0, 2);
         lua_pushinteger(L, static_cast<int>(Move->Plan.DropX));

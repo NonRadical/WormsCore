@@ -1,9 +1,11 @@
 -- The worm's turn as a state machine: await_ready, planning, execute (built by the chosen action, with its own phases), finish.
+-- Execute states are built as: move, pause, use the weapon, pause, retreat (lengths in pause.lua).
 -- Planning lists the actions the worm can use by its preference, evaluates them in that order, a step a frame, and has the best one build the execute state.
 -- A choice's score is preference times evaluation, both from 0 to 1, so evaluating stops once the next preference cannot beat the best score.
 -- One line "BRAIN turn N PASS|FAIL|IDLE" per turn says what was done (IDLE: nothing scored); "wkai=brain-free" lets a worm fly without a jet pack in stock, for tests.
 
 local hsm = require("hsm")
+local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
 
@@ -69,12 +71,16 @@ end
 local base = {
     turn = { initial = "await_ready" },
 
-    -- Waits for the worm to come to rest and for nav data that matches the land.
+    -- Waits for the worm to come to rest and for nav data that matches the land, then a moment more, as a person looks before acting.
     await_ready = {
         parent = "turn",
         update = function(t)
             t.waited = t.waited + 1
-            if t.waited >= M.settle_frames and nav.ready() then return "planning" end
+            if not t.think_until then
+                if t.waited >= M.settle_frames and nav.ready() then t.think_until = t.waited + pause.frames(pause.think) end
+                return
+            end
+            if t.waited >= t.think_until and nav.ready() then return "planning" end
         end,
     },
 
@@ -131,6 +137,9 @@ local base = {
     },
 }
 
+-- The test modes let a worm fly without a jet pack in stock.
+local free_jetpack = ai.arg("wkai") == "brain-free" or ai.arg("wkai") == "brain-bomb"
+
 function M.on_turn(worm)
     -- A turn the game ended before the machine got to finish still gets its line.
     if machine and not machine:is_in("finish") then
@@ -141,7 +150,7 @@ function M.on_turn(worm)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
-    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = ai.arg("wkai") ~= "brain" }
+    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = free_jetpack }
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")
 end

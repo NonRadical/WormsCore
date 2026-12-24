@@ -37,17 +37,24 @@ const DWORD WorldCollision = 0x528, CollisionLayers = 0x28, LayerSize = 0x10, La
 const DWORD EntityKind = 0x20;
 const DWORD WormHandleMessage = 0x510B40, TeamGetAmmo = 0x5225E0, WormSelectWeapon = 0x51AE50;
 const int VtableSetState = 0x38 / 4;
+//The stock computer player is an object whose message handler (0x54B770, second slot of the table at 0x669D58) resumes its thinking on message 2, once a frame.
+const DWORD CpuHandlerSlot = 0x669D5C, CpuHandler = 0x54B770;
+const DWORD CpuMessageFrame = 2;
+//A team's record in GameInfo starts with who plays it as a signed byte: negative is a computer.
+const DWORD InfoTeams = 0x450, InfoTeamSize = 0xBB8;
+const int MaxTeams = 6;
 const int LayerWorms = 2, KindWorm = 0x12;
 const unsigned FreshCalls = 64; //Hook calls (one per worm a frame) after which the remembered turn worm is no longer trusted.
 
 //Raised when `nav` or `ai` changes in a way packs written for the old one cannot use.
-const unsigned ApiVersion = 3;
+const unsigned ApiVersion = 4;
 
 char LogPath[MAX_PATH] = "";
 bool bFaulted = false;     //The hook failed: it does nothing more until the next match.
 BYTE* FrameWorm = nullptr; //The worm with the turn, as the hook last saw it.
 unsigned HookCalls = 0, FrameWormAt = 0;
 bool bRetreatLogged = false;
+bool bStockCpuOff = false; //A pack has taken the computer's worms over for this match.
 
 BYTE* World() {
     BYTE* Session = *At<BYTE*>(SessionAddress);
@@ -134,6 +141,28 @@ int AiTurnStatus(lua_State* L) {
     return 1;
 }
 
+BYTE* GameInfo() {
+    BYTE* Match = World();
+    return Match ? Field<BYTE*>(Match, WorldGameInfo) : nullptr;
+}
+
+//ai.is_cpu(worm): true when the worm's team is played by the computer.
+int AiIsCpu(lua_State* L) {
+    lua_getfield(L, 1, "id");
+    int Team = static_cast<int>(lua_tointeger(L, -1)) / 16;
+    BYTE* Info = GameInfo();
+    bool bCpu = Info && Team >= 1 && Team <= MaxTeams && static_cast<signed char>(Info[InfoTeams + (Team - 1) * InfoTeamSize]) < 0;
+    lua_pushboolean(L, bCpu);
+    return 1;
+}
+
+//ai.replace_cpu(on): while on, the stock computer player does not think, so its worms are the pack's to move; off again at the next match.
+int AiReplaceCpu(lua_State* L) {
+    bStockCpuOff = lua_toboolean(L, 1) != 0;
+    Logf("the stock computer player is %s for this match", bStockCpuOff ? "off: a pack moves its worms" : "on");
+    return 0;
+}
+
 struct FUnwindProbe {
     bool* Flag;
     ~FUnwindProbe() { *Flag = true; }
@@ -159,10 +188,11 @@ int Open(lua_State* L) {
     WeaponsReset();
     FrameWorm = nullptr;
     bFaulted = false;
+    bStockCpuOff = false;
     if (!ErrorsUnwind(L)) return luaL_error(L, "wkAI.dll: Lua errors do not unwind C++ objects in this build (it must be compiled with /EHa)");
     OpenNav(L);
     OpenMove(L);
-    const luaL_Reg Functions[] = {{"tick", AiTick}, {"arg", AiArg}, {"turn_status", AiTurnStatus}, {"clock_ms", AiClock}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"tick", AiTick}, {"arg", AiArg}, {"turn_status", AiTurnStatus}, {"clock_ms", AiClock}, {"is_cpu", AiIsCpu}, {"replace_cpu", AiReplaceCpu}, {nullptr, nullptr}};
     luaL_newlib(L, Functions);
     OpenWeapons(L);
     OpenShot(L);
@@ -352,6 +382,39 @@ extern "C" __declspec(naked) void WkAiWormHook() {
     }
 }
 
+void* WkAiCpuContinue = nullptr;
+extern "C" BYTE WkAiCpuOff() {
+    return bStockCpuOff;
+}
+
+//Swallows the computer player's frame message while a pack has its worms; everything else goes to WA's handler.
+extern "C" __declspec(naked) void WkAiCpuHook() {
+    __asm {
+        cmp dword ptr [esp + 8], 2
+        jne Pass
+        push ecx
+        call WkAiCpuOff
+        pop ecx
+        test al, al
+        jz Pass
+        ret 0x10
+    Pass:
+        jmp dword ptr [WkAiCpuContinue]
+    }
+}
+
+//Puts the hook in the computer player's table of routines; false when the slot does not hold WA's handler.
+bool PatchCpuHandler() {
+    void** Slot = At<void*>(CpuHandlerSlot);
+    if (*Slot != At<BYTE>(CpuHandler)) return false;
+    DWORD Old = 0, Ignored = 0;
+    if (!VirtualProtect(Slot, sizeof(void*), PAGE_READWRITE, &Old)) return false;
+    WkAiCpuContinue = *Slot;
+    *Slot = &WkAiCpuHook;
+    VirtualProtect(Slot, sizeof(void*), Old, &Ignored);
+    return true;
+}
+
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID) {
     if (Reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(Instance);
@@ -363,6 +426,7 @@ BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID) {
         Logf("this is not the WA 3.8.1 this module knows; nothing was changed");
         return TRUE;
     }
+    if (!PatchCpuHandler()) Logf("the computer player's handler is not where expected: the stock computer stays on");
     wkLua_RegisterNative("wkAI", ApiVersion, Open);
     Logf("wkAI loaded and registered with wkLua.dll as wkAI version %u", ApiVersion);
     return TRUE;

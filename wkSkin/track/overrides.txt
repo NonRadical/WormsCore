@@ -1,0 +1,4 @@
+# sheet other: use other's heads for sheet (same pose, a weapon the tracker takes for eyes).
+wbaz3 wbaz
+wbaz3u wbazu
+wbaz3d wbazd
