@@ -1,0 +1,144 @@
+//Weapon use for packs, as functions of the Lua table `ai`: WormForge can select a weapon for a worm but has no call that fires one.
+//Every use goes through CanUse, which also holds the rule for a worm in flight.
+#include "move.h"
+#include "game.h"
+
+#include <cstring>
+
+namespace {
+const char* const Names[Game::WeaponCount] = {
+    "none", "bazooka", "homing_missile", "mortar", "homing_pigeon", "sheep_launcher", "grenade", "cluster_bomb", "banana_bomb", "battle_axe", "earthquake",
+    "shotgun", "handgun", "uzi", "minigun", "longbow", "fire_punch", "dragon_ball", "kamikaze", "suicide_bomber", "prod", "dynamite", "mine", "sheep",
+    "super_sheep", "aqua_sheep", "mole_bomb", "air_strike", "napalm_strike", "mail_strike", "mine_strike", "mole_squadron", "blow_torch", "pneumatic_drill",
+    "girder", "baseball_bat", "girder_pack", "ninja_rope", "bungee", "parachute", "teleport", "scales_of_justice", "super_banana", "holy_grenade",
+    "flame_thrower", "salvation_army", "mb_bomb", "petrol_bomb", "skunk", "ming_vase", "sheep_strike", "carpet_bomb", "mad_cow", "old_woman", "donkey",
+    "nuclear_test", "armageddon", "skip_go", "surrender", "select_worm", "freeze", "magic_bullet", "jet_pack", "low_gravity", "fast_walk", "laser_sight",
+    "invisibility", "damage_x2", "crate_spy", "double_turn_time", "crate_shower"};
+
+//Weapons a worm in flight may use: the ones that are let go of and fall.
+const int InFlight[] = {21, 22, 23, 26, 45, 46, 48, 49, 52, 53};
+//Weapons whose use leaves the turn clock running: the tools a worm moves with, and the utilities.
+const int KeepsTurn[] = {37, 38, 39, 59, 62, 63, 64, 65, 66, 67, 68, 69, 70};
+const int MoveTimePercent = 130; //A running move must fit in the retreat time with this much to spare: moves run over their estimate.
+
+BYTE* Releasing = nullptr; //The worm whose fire key is held down by a use.
+int ReleaseIn = 0;
+int ReleasePower = -1; //16.16 power the shot is let go with, -1 for what the hold gave it.
+
+int ToWeapon(lua_State* L, int Index) {
+    if (lua_type(L, Index) == LUA_TNUMBER) {
+        int Id = static_cast<int>(lua_tointeger(L, Index));
+        return Id > 0 && Id < Game::WeaponCount ? Id : 0;
+    }
+    const char* Name = luaL_checkstring(L, Index);
+    for (int I = 1; I < Game::WeaponCount; ++I)
+        if (strcmp(Names[I], Name) == 0) return I;
+    return 0;
+}
+
+bool UsableInFlight(int Weapon) {
+    for (int Id : InFlight)
+        if (Id == Weapon) return true;
+    return false;
+}
+
+//Whether the worm's running move, if it has one, can still be finished in the retreat time this weapon's use starts.
+bool LeavesTime(BYTE* Worm, int Weapon) {
+    for (int Id : KeepsTurn)
+        if (Id == Weapon) return true;
+    int Left = MoveFramesLeft(Worm);
+    double Retreat = InRetreat() ? TurnSecondsLeft() : RetreatSeconds(Game::Flying(Worm));
+    return Left < 0 || Retreat < 0 || Left * MoveTimePercent / 100 <= Retreat * 50;
+}
+
+//Null when the worm may use the weapon now, otherwise why not.
+//`bAnyTime` leaves out the check that a running move still fits in the retreat time.
+const char* CanUse(BYTE* Worm, int Weapon, bool bAnyTime = false) {
+    if (!Weapon) return "unknown";
+    if (!Worm || !Field<int>(Worm, Game::WormTurn)) return "not_active";
+    if (Releasing) return "busy";
+    if (Game::Flying(Worm) && !UsableInFlight(Weapon)) return "flying";
+    if (Game::Ammo(Worm, Weapon) == 0) return "no_ammo";
+    if (!bAnyTime && !LeavesTime(Worm, Weapon)) return "no_time";
+    return nullptr;
+}
+
+int PushAnswer(lua_State* L, const char* Why) {
+    lua_pushboolean(L, Why == nullptr);
+    if (!Why) return 1;
+    lua_pushstring(L, Why);
+    return 2;
+}
+
+//ai.can_use(worm, weapon): true, or false and the reason.
+//"no_time" means the worm's running move would not be finished when the retreat time this use starts runs out.
+int WeaponsCanUse(lua_State* L) {
+    return PushAnswer(L, CanUse(WormById(ToWormId(L, 1)), ToWeapon(L, 2)));
+}
+
+//ai.use(worm, weapon, {hold=, force=, aim=, facing=, power=, fuse=}): selects the weapon and presses fire, letting go after `hold` frames (default 1).
+//`force` uses it even when the running move would not be finished in the retreat time.
+//`aim` is 0 straight down, 0.5 level, 1 straight up, on the side `facing` (-1 left, 1 right); `power` 0 to 1 is what the shot leaves with; `fuse` is in seconds.
+//True, or false and the reason.
+int WeaponsUse(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    int Weapon = ToWeapon(L, 2), Hold = 1;
+    bool bForce = false;
+    double Aim = -1, Power = -1;
+    int Facing = 0, Fuse = 0;
+    if (lua_istable(L, 3)) {
+        if (lua_getfield(L, 3, "hold") == LUA_TNUMBER) Hold = static_cast<int>(lua_tointeger(L, -1));
+        lua_getfield(L, 3, "force");
+        bForce = lua_toboolean(L, -1) != 0;
+        if (lua_getfield(L, 3, "aim") == LUA_TNUMBER) Aim = lua_tonumber(L, -1);
+        if (lua_getfield(L, 3, "facing") == LUA_TNUMBER) Facing = lua_tonumber(L, -1) < 0 ? -1 : 1;
+        if (lua_getfield(L, 3, "power") == LUA_TNUMBER) Power = lua_tonumber(L, -1);
+        if (lua_getfield(L, 3, "fuse") == LUA_TNUMBER) Fuse = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 6);
+    }
+    const char* Why = CanUse(Worm, Weapon, bForce);
+    if (Why) return PushAnswer(L, Why);
+    if (Facing) Field<int>(Worm, Game::WormTurnSide) = Facing;
+    Game::SelectWeapon(Worm, Weapon, Game::Ammo(Worm, Weapon));
+    if (Aim >= 0) {
+        int Raw = static_cast<int>((Aim > 1 ? 1 : Aim) * 0x10000);
+        Field<int>(Worm, Game::WormAim) = Raw;
+        Field<int>(Worm, Game::WormAimDrawn) = Raw > 0xFFFF ? 0xFFFF : Raw;
+    }
+    if (Fuse > 0) Field<int>(Worm, Game::WormFuse) = (Fuse > 5 ? 5 : Fuse) - 1;
+    Field<int>(Worm, Game::WormWeaponsEnabled) = 1;
+    Game::Message(Worm, Game::MessageFire);
+    Releasing = Worm;
+    ReleaseIn = Hold < 1 ? 1 : Hold;
+    ReleasePower = Power < 0 ? -1 : static_cast<int>((Power > 1 ? 1 : Power) * 0x10000);
+    Logf("weapon %s used at %d,%d (state 0x%X)", Names[Weapon], Game::X(Worm), Game::Y(Worm), Game::State(Worm));
+    return PushAnswer(L, nullptr);
+}
+
+//ai.usable_in_flight(weapon): whether a worm in flight may use it.
+int WeaponsUsableInFlight(lua_State* L) {
+    lua_pushboolean(L, UsableInFlight(ToWeapon(L, 1)));
+    return 1;
+}
+}
+
+void WeaponsFrame(BYTE* Worm) {
+    if (!Releasing) return;
+    if (Releasing == Worm && --ReleaseIn > 0) return;
+    if (Releasing == Worm) {
+        if (ReleasePower >= 0) Field<int>(Worm, Game::WormPower) = ReleasePower;
+        Game::Message(Worm, Game::MessageRelease);
+    }
+    Releasing = nullptr;
+}
+
+void WeaponsReset() {
+    Releasing = nullptr;
+    ReleaseIn = 0;
+    ReleasePower = -1;
+}
+
+void OpenWeapons(lua_State* L) {
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    luaL_setfuncs(L, Functions, 0);
+}

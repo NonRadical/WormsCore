@@ -1,0 +1,274 @@
+# wkAI
+
+A WormKit module for Worms Armageddon 3.8.1 that gives WormForge packs what a computer-controlled worm needs: the navigation data of `wkNav.dll`, moves, and a call that uses a weapon. It has no Lua of its own. It adds two tables, `nav` and `ai`, to the Lua that `wkLua.dll` runs packs in, so an AI script is an ordinary pack and uses `wa.*` next to them.
+
+The task layer, aiming and weapon plans are not built yet (see `navigation/weapon-planning.md`).
+
+## Requirements
+
+- A `wkLua.dll` with the native bridge: it exports `wkLua_RegisterNative(name, api_version, open)` and the Lua C API. The stock build does not have it; on a stock `wkLua.dll` this module does not load.
+- `wkNav.dll`, built from the same sources.
+
+## How it plugs in
+
+- At load the module registers an opener with `wkLua_RegisterNative`, as module `wkAI` with an API version (1 now). WormForge calls it on the Lua of every match, before the packs run, and it sets the globals `nav` and `ai`. The version goes up when `nav` or `ai` changes in a way older packs cannot use.
+- A pack declares the module in `mod.toml`: `[requires]` then `native = { wkAI = 3 }`, the number being the lowest version it works with. When the module is missing or older, WormForge does not run the pack and logs why.
+- The module links against the Lua functions `wkLua.dll` exports, so everything happens on WormForge's interpreter.
+- That Lua raises errors with `longjmp`. The module is built with `/EHa` so an error unwinds its C++ objects, and the opener checks this once and refuses to register if it does not hold.
+- WormForge's rules still apply to the pack: no coroutines, and sim writes only inside its callbacks.
+
+## A pack that uses it
+
+```lua
+wa.on.worm_message(function(worm, msg)
+  if not worm.turn then return end
+  ai.tick()                                -- calls the on_done of a move that has ended
+  -- decide and act for `worm` here
+end, { msgs = { wa.msg.FRAME_FINISH } })
+```
+
+- Anywhere a position is wanted, pass a WormForge worm or `{x=, y=}`.
+- `mods/ai` in this workspace is such a pack: `init.lua` calls a script's `on_turn(worm)` and `on_frame(worm)`; `selftest.lua` and `movetest.lua` are test scripts, and `brain.lua` is a worm's turn as a state machine (see The turn machine).
+
+## The `ai` table
+
+| Call | Returns |
+| --- | --- |
+| `ai.tick()` | Nothing. Calls the `on_done` of a move that has ended. Call it once a frame. |
+| `ai.use(worm, weapon, {hold=1, force=false, aim=, facing=, power=, fuse=})` | True, or false and a reason. See Weapons. |
+| `ai.shot(from, target, {weapon=, wind=})` | The aim and power that send a bazooka shell or a grenade nearest to the target, or nil. See Shots. |
+| `ai.can_use(worm, weapon)` | True, or false and a reason. |
+| `ai.usable_in_flight(weapon)` | Whether a worm in flight may use it. |
+| `ai.turn_status()` | An object that reads the turn when asked: `status:time_remaining()` is the seconds the worm still has (the retreat time once a weapon use has started it, otherwise the turn clock; nil outside a match) and `status:is_in_retreat_time()` says which; `status:retreat_time(flying)` is the retreat the scheme gives after a weapon use, in seconds (`flying` true or false picks the value for a worm in the air or on the ground; left out, it goes by the worm with the turn). |
+| `ai.arg(name)` | The value of `name=value` on the game's command line, or nil. |
+| `ai.clock_ms()` | Milliseconds on the machine's clock, for timing a script only. |
+
+## Navigation
+
+Times are in frames (50 a second). The data follows the land with a delay of a frame or two: wait for `nav.ready()` after something changed.
+
+```lua
+nav.ready()                      -- true once the data matches the land as it is now
+
+local reach = nav.reach(worm, {
+    seconds      = nil,          -- default: time left in the turn; 0 = no limit
+    lethal_drops = false,        -- also offer drops that hurt
+    fuel         = nil,          -- default: what the scheme gives a jet pack
+    drop_at      = nil,          -- an air position where a weapon is let go, see Bombing runs
+    retreat_seconds = nil,       -- with drop_at; default: the scheme's retreat time for a worm in flight
+})
+
+reach.ground                     -- walking, jumping, dropping
+reach.air                        -- ground that needs a flight; searched on first use
+reach:has_air()                  -- whether a flight could start here (does not run the search)
+```
+
+- `reach.ground` is ready when `nav.reach` returns. `reach.air` runs the flight search the first time it is used, so a plan that finds what it wants on the ground never pays for it.
+- `reach.air` holds only what the ground set does not. A flight that lands and walks on counts as air.
+- A flight starts from where the worm is now, with the full time. Walking first and flying from a better spot is not searched.
+- A reach keeps the data it was made from, so it stays usable after the land changes, but it then describes the old land.
+
+Both sets answer the same questions:
+
+| Call | Returns |
+| --- | --- |
+| `set:areas()` | Ground: `{id, need, frames, length, closed}`, `need` is `"walk"`, `"drop"`, `"jump"` or `"lethal_drop"`. Air: `{id, fuel, frames, length, closed, direct, landing}`, cheapest flight first. |
+| `set:spans(area)` | Stretches of standing ground: `{platform, area, x0, x1, y0, y1, frames}`. All of them without an argument. |
+| `set:spots(step)` | Standing positions every `step` columns (default 8): `{x, y, platform, area, frames}`. |
+| `set:contains(pos)` | Whether the worm can stand there in time. |
+| `set:frames_at(pos)` | Earliest arrival, or nil. |
+| `set:nearest(pos)` | The closest standing position in the set, or nil. |
+| `set:route(pos)` | How to get there, or nil. See below. |
+
+Routes:
+
+```lua
+reach.ground:route(pos)  -- { {kind, from, to, frames, over}, ... }
+reach.air:route(pos)     -- { flight = {points, fuel, frames, landing}, after = { moves from the landing } }
+```
+
+- `kind` is `"walk"`, `"drop"`, `"jump"`, `"high_jump"`, `"backflip"` or `"lethal_drop"`. `over` is set on a lethal drop: pixels over the highest drop that does not hurt.
+- `flight.points` are the corners of the flight path, from the worm to the landing.
+
+Facts about a place:
+
+| Call | Returns |
+| --- | --- |
+| `nav.stand(pos)` | The standing position at or just under a point, or nil. |
+| `nav.spot(pos)` | `{x, y, platform, area, wet, hazard, closed, headroom, open_sky}`, or nil. |
+| `nav.over_safe_drop(move)` | The move's `over`, or 0. |
+
+## Moves
+
+The usual order: ask for the reach, score its spots, pick one, ask for the move, then poll it.
+
+```lua
+local move = reach.ground:move_to(spot, {      -- or reach.air:move_to
+    within          = 4,       -- pixels from the spot that count as there
+    reserve_seconds = 0,       -- fail as "late" once it cannot arrive with this much turn time left
+    replan          = true,    -- plan the way again when the worm ends up off it
+    face            = nil,     -- "left", "right", or a worm or position to face on arrival
+    on_done         = nil,     -- function(move), called from ai.tick() once it is done or has failed
+})
+
+function on_frame(worm)
+    if move.status == "done" then ... end
+end
+```
+
+- The move belongs to the worm the reach was made for, and uses the way the reach found, so it matches what the spots were scored with.
+- The jet pack is only used by `reach.air:move_to`. It takes one from the team's stock and fails with `no_jetpack` when there is none.
+- One move at a time: a new request cancels the one in progress.
+- The module presses the worm's keys every frame. The pack's callbacks keep running, so a script can watch the worm and act during a move.
+
+| Field | Meaning |
+| --- | --- |
+| `move.status` | `"running"`, `"done"`, `"failed"` or `"cancelled"`. |
+| `move.reason` | Why it failed, see below. |
+| `move.running` | True while it runs. |
+| `move.flying` | True while the flight part is in the air. |
+| `move.step` | `{kind, index, count}`: what it is doing now; `kind` is a route kind or `"flight"`. |
+| `move.frames` / `move.frames_left` | Frames so far, and an estimate of what is left. |
+| `move.fuel_used` | Jet pack fuel burned. |
+| `move.replans` | How many times the move planned its way again (0 = every drop and jump landed where the plan said). |
+| `move.target` | Where it is going. |
+| `move:cancel()` | Stops it. The worm settles where it is; `on_done` is not called. |
+
+| `move.drop` / `move.at_drop` | With a drop point: where it is, and true once the worm has got to it. |
+
+Reasons: `unreachable` (the spot is not in the set), `turn_over`, `hurt` (thrown by a blast, dying, drowning, frozen), `late`, `blocked` (no way is left), `stuck`, `fuel` (the pack ran dry), `no_jetpack`.
+
+- After every drop and jump the worm's place is compared with the plan. Off by more than 8 px, the way is planned again from where it is, up to 6 times.
+- A failed or cancelled move leaves the worm where it stopped. A worm still in the air drops out of its jet pack.
+- A move asked for a spot outside the set returns a handle that has already failed; `on_done` is called for it by the next `ai.tick()`.
+- `on_done` runs inside `ai.tick()` and not when the move ends, because WormForge only lets a pack act from inside its own callbacks.
+
+## Weapons
+
+WormForge's `worm:equip` selects a weapon and leaves firing to the Space key, so there is no pack call that fires one. `ai.use` is that call.
+
+```lua
+ai.can_use(worm, "dynamite")              -- true, or false and the reason
+ai.use(worm, "dynamite", { hold = 1 })    -- selects it, presses fire, lets go after `hold` frames
+ai.usable_in_flight("dynamite")
+worm:ammo("dynamite")                     -- WormForge's own call for the count
+```
+
+- A weapon is named as in WormForge (`"bazooka"`, `"jet_pack"`, `"skip_go"`, ...) or by its slot number.
+- Every use goes through one check. Reasons: `unknown`, `not_active`, `busy` (a use is still holding fire), `flying`, `no_ammo`, `no_time`.
+- `no_time`: the worm has a move running that would not be finished when the retreat time runs out. A weapon use starts the retreat clock (the scheme has one length for a worm on the ground and one for a worm in flight, 3 and 5 seconds in the quick game) and the turn ends with it, wherever the worm is. The estimate of what is left of the move must fit with 30% to spare. `ai.use(worm, weapon, { force = true })` uses the weapon anyway. Tools that leave the turn clock running (jet pack, rope, bungee, parachute, select worm, the utilities) are not checked.
+- A worm on the jet pack keeps flying after a drop, and the pack burns no fuel during the retreat time.
+- While a worm is in flight only weapons that are dropped may be used: dynamite, mine, sheep, mole bomb, salvation army, MB bomb, skunk, ming vase, mad cow, old woman. Anything else is refused with `flying`.
+- The fire and release go to the worm as WA's own messages, so packs that listen for `FIRE_WEAPON` see them.
+- `aim` is 0 straight down, 0.5 level, 1 straight up, on the side `facing` (-1 left, 1 right). `power` (0 to 1) is what the shot leaves with: the worm starts charging and is let go on the next frame at that power. `fuse` is in seconds, 1 to 5. Using a weapon ends the turn as it does for a player.
+
+## Shots
+
+```lua
+local shot = ai.shot(spot, enemy, { weapon = "grenade", wind = wa.world.wind() })   -- "bazooka" or "grenade"
+-- shot.aim, shot.power, shot.facing, shot.fuse (grenade), shot.frames, shot.x, shot.y (where it goes off), shot.miss (pixels from the target)
+if shot and shot.miss < 40 then ai.use(worm, "grenade", shot) end
+```
+
+- The solver flies tries through the land of the navigation data and returns the one that goes off nearest the target, so the caller decides from `miss` whether it is worth firing. `from` is where the worm will stand; it need not be there yet.
+- Other worms and oil drums are part of that land, so a shell that reaches the target goes off on it.
+- The flight rules were measured in the game. A shot leaves at 24 px a frame times power. A bazooka shell starts 14 px from the worm along the aim, is pushed by the wind every frame and goes off on contact. A grenade starts at the worm, ignores the wind, is a blob 3 px in radius, moves one axis at a time, and a blocked axis bounces: a wall gives back 0.6 of the speed, a floor or ceiling 0.3, the other axis keeps 0.96.
+- In test matches shells went off 0 to 7 px from the planned point and grenades 1 to 14 px, with an odd shot far off (something in the way that the data does not hold: crates and mines are not in it).
+- Only shots facing the target are tried. `ai.shot_path(from, {weapon=, aim=, power=, facing=, wind=})` gives the model's flight frame by frame and `nav.solid(x, y)` says whether a pixel is land, both for checking the model against the game.
+
+```lua
+-- During a flight, drop dynamite when an enemy is right below.
+if move.running and worm.state == "jetpacking" and not dropped then
+  for _, enemy in ipairs(enemies) do
+    if math.abs(enemy.x - worm.x) < 20 and enemy.y > worm.y and nav.sees(worm, enemy) then
+      dropped = ai.use(worm, "dynamite")
+    end
+  end
+end
+```
+
+## Bombing runs
+
+A flight that lets a weapon go on the way has to end within the retreat time the drop starts. A reach with a drop point plans for that:
+
+```lua
+local reach = nav.reach(worm, { drop_at = { x = enemy.x, y = enemy.y - 60 } })
+if reach.drop then                           -- nil: reach.drop_problem is "blocked" or "out_of_range"
+  local spot = pick(reach.air:spots())       -- everywhere the worm can still get to after the drop
+  move = reach.air:move_to(spot)
+end
+
+-- each frame
+if move.at_drop and not dropped then dropped = ai.use(worm, "dynamite") end
+```
+
+- `reach.drop` is the flight to the point: `{x, y, frames, fuel, retreat_frames}`. That part is held against the fuel and the turn time.
+- `reach.air` then holds every spot reached from the point by flying on and by ground moves after landing, within 60% of the retreat time and with no fuel counted. Unlike a plain reach it includes ground the worm could have walked to. A spot's `frames` count from the start of the move.
+- The move flies through the point (it will not cut the corner) and goes on to the spot. Letting the weapon go is left to the script; `ai.use` passes the time check there because the plan left room for it.
+- How far the spot is from the blast is for the script to score: the reach only says what is in time.
+- `drop_at` must be air a worm fits in (`"blocked"` otherwise), so try a few heights above a target.
+
+## The turn machine
+
+`mods/ai/brain.lua` (started with `wkai=brain`) runs a worm's turn as a hierarchical state machine, polled once a frame. `hsm.lua` is the machine itself: states with `parent`, `initial`, `enter`, `update` and `exit`; `update` runs from the outermost state inward and may return the name of the state to go to.
+
+```
+turn
+  await_ready            the worm rests and nav.ready() is true
+  planning               picks an action, which builds the states inside execute
+  execute
+    jetpack_attack       approach -> drop -> retreat
+    jetpack              fly
+  finish                 logs the outcome; skips the go unless retreat is running
+```
+
+Planning:
+
+1. Lists the actions the worm can use (`action.usable(turn)`) with the worm's preference for each, most preferred first. Preferences are in `M.preferences`, from 0 to 1; `M.preference(worm, action)` is the place to give worms their own.
+2. Evaluates them in that order, one step a frame. `evaluate()` is called each frame until it returns a number, so an evaluator with more work than fits a frame returns nil and goes on at the next call (the shooter actions rate one firing spot a frame). `action.evaluator(turn)` makes an evaluator; `evaluator:evaluate()` returns a score from 0 to 1 and keeps the best plan it found in `evaluator.plan`.
+3. A choice's score is preference times evaluation. Since an evaluation is at most 1, evaluating stops as soon as the next preference is no higher than the best score so far.
+4. The winner's `evaluator:build()` returns `{initial, states}` made from its plan. They go inside `execute` under the action's name and the machine enters them.
+
+- An action is one module (`action_<name>.lua`). Its plan holds whatever it needs for the turn: its target, its reach, its spot. To add one, write the module, add it to `M.actions` and give it a preference.
+- `jetpack_attack`: for the nearest enemies, a reach through a drop point above each and the best retreat spot outside the blast, then one move; dynamite is let go at `move.at_drop`. Its evaluation is half for the attack and half the retreat spot's score.
+- `bazooka` and `grenade` (both made by `shooter.lua`): a firing spot with a shot at one of the nearest enemies, looked for among the spots the worm can walk and jump to and, only when none of those gives a shot, among the spots it can fly to; then go there, work the shot out again from where the worm stands, fire, and once the retreat time runs walk to the best scoring spot it allows. The evaluation is 0.6 for how near the target the shot goes off plus 0.4 times the retreat spot's score.
+- `jetpack`: flies to the best scoring spot. Its evaluation is how much better that spot is than where the worm stands, and 0 under a margin.
+- `scoring.lua` rates a spot from 0 to 1: a quarter for distance from the nearest enemy up to a cap, three quarters for a spot no enemy has a straight line to. It is a starting point, meant to be replaced.
+- Log lines start with `BRAIN`: each evaluation as `preference x evaluation = score`, what was not evaluated, each change of state, and one `BRAIN turn N PASS|FAIL|IDLE` line per turn.
+
+## Visibility
+
+```lua
+nav.sees(from, to)                                  -- one line of sight
+local seen = nav.visible(target, eyes, { step = 4, by = false })
+```
+
+- `target` is a reach (its ground set), a set, an area, a span, a spot, or a list of those.
+- `eyes` is one worm or a list of worms.
+- `step` is how many columns apart positions are tested. `by = true` records every eye that sees a span, instead of stopping at the first.
+- Sight is a clear straight line between two worm positions. Other worms and oil drums block it. It says nothing about whether a weapon can hit along it.
+
+| Call | Returns |
+| --- | --- |
+| `seen:spans()` | `{platform, area, x0, x1, y0, y1, frames, seen, by}`. |
+| `seen:exposed()` / `seen:hidden()` | Only the spans of that kind. |
+| `seen:fraction()` | Share of the target's columns in view, 0 to 1. |
+| `seen:at(pos)` | True or false, nil when the position is not part of the target. |
+
+## Build
+
+- Build the engine first (`cargo build --release -p wk-lua --target i686-pc-windows-msvc`): `build.ps1` reads the exports of that `wkLua.dll` to make the import library it links against.
+- `build.ps1` builds `build\wkAI.dll`; `-Deploy` also copies it beside `WA.exe`. The pack is installed like any other pack.
+- It compiles wkNav's `nav.cpp`, `air.cpp` and `sight.cpp` into itself and reads wkNav's data through `wkNav_Acquire`. Rebuild both modules together when those sources change; a mismatch is reported as a script error.
+- The Lua 5.4.7 headers are in `lua\` (MIT licence).
+- The module's own log is `wkAI.log` beside `WA.exe`; what a pack logs goes to `wkLua.log`.
+
+## Limits
+
+- Addresses are for WA 3.8.1 only.
+- `reach:has_air()` does not look at the worm's weapons yet.
+- Planning a shot takes time, spread over frames: a turn's planning has taken up to 55 frames, and the heaviest single frame (one firing spot for the grenade) about 55 ms.
+- The list of weapons allowed in flight is our own; only dynamite has been tried in the game.
+- A jump now and then bounces off land the plan called clear; the move then plans again from where the worm came down.
+- A flight that goes wrong is not planned again in the air: the worm comes down and goes on by ground if a way is left.
+- Not safe for network play: the navigation data is built on a worker thread, so two machines need not answer alike.

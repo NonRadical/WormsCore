@@ -1,0 +1,49 @@
+//Works out the aim and power that send a weapon from one place to another, by flying each try through the land bits.
+#pragma once
+#include "../../wkNav/src/nav.h"
+#include <vector>
+
+namespace Shot {
+
+//How a weapon flies, measured in the game.
+struct FWeapon {
+    bool bWind;    //The wind pushes it.
+    bool bBounces; //It bounces and goes off when its fuse runs out, instead of going off on contact.
+    double Start;  //Pixels from the worm's position, along the aim, to where it starts.
+};
+const FWeapon Bazooka = {true, false, 14};
+const FWeapon Grenade = {false, true, 0};
+
+//The land a shot is flown through: the cells of the navigation map, which have the other worms stamped in.
+struct FLand {
+    const uint8_t* Cells = nullptr;
+    int W = 0, H = 0;
+    //Optional W*H bytes, zeroed for each new map, where Touching keeps its answers (1 clear, 2 touching).
+    uint8_t* Memo = nullptr;
+    bool Solid(int X, int Y) const { return X >= 0 && Y >= 0 && X < W && Y < H && (Cells[static_cast<size_t>(Y) * W + X] & Nav::ECell::Solid) != 0; }
+    //Whether a bouncing weapon at this pixel touches land: it is a blob 3 pixels in radius.
+    bool Touching(int X, int Y) const;
+};
+
+struct FWorld {
+    double Gravity = 0.24, Wind = 0; //Pixels per frame, per frame.
+    int WaterY = 0x7FFFFFF;
+};
+
+struct FResult {
+    double Aim = 0, Power = 0; //Aim: 0 straight down, 0.5 level, 1 straight up; power 0 to 1.
+    int Facing = 1;            //-1 left, 1 right.
+    int Fuse = 0;              //Seconds, for a weapon with a fuse.
+    int Frames = 0;            //Frames until it goes off.
+    double X = 0, Y = 0;       //Where it goes off.
+    double Miss = 0;           //Pixels from there to the target.
+    int Bounces = 0;
+};
+
+//Where the solver's model has a shot on each frame (x, y pairs), to compare with the real flight.
+void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out);
+
+//The try that goes off nearest the target; false when no try goes off on the map.
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, FResult* Out);
+
+}
