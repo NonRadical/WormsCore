@@ -66,3 +66,11 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# This workspace
+/WormForge-engine/
+/tools/pylib/
+/tools/out/
+__pycache__/
+/wkHud/font/
+.claude/
