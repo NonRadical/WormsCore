@@ -24,6 +24,8 @@ M.reach = 125        -- Pixels across one torch digs at most.
 M.step = 3           -- Pixels between the points of the line that are looked at.
 M.padding = 12       -- Pixels of land kept between the end of the dig and open air over a drop.
 M.floor_within = 8   -- Open air on the line is walked through when there is floor this near under the worm.
+M.bite = 12          -- A torch held level or upward must meet land within this many pixels.
+M.drum_clear = 30    -- Pixels the line of the dig keeps from an oil drum.
 M.under = 10         -- Land must reach this far under the line, or the tunnel's floor is too thin.
 M.min_dug = 10       -- Pixels moved under which the dig counts as failed.
 M.min_distance = 50  -- Pixels: nearer than this to the spot, digging is not worth the turn.
@@ -44,15 +46,22 @@ end
 
 -- How far across the torch may dig from `from` on this heading before the line leaves the land over a drop; 0 when it cannot start.
 -- `rise` is the line's rise over run, up positive.
-local function safe_run(from, facing, rise, want)
+local function safe_run(from, facing, rise, want, drums)
     local far = math.min(M.reach, want)
     local dug = false
     for run = M.step, far, M.step do
         local x, y = math.floor(from.x + facing * run), math.floor(from.y - rise * run)
+        -- The dig keeps clear of oil drums, which the torch would set off.
+        for _, drum in ipairs(drums) do
+            if scoring.distance(drum, { x = x, y = y }) < M.drum_clear then return math.max(0, run - M.step), dug end
+        end
         if nav.solid(x, y) then
             -- Inside the land: the tunnel needs land under it too.
             if not nav.solid(x, y + M.under) then return math.max(0, run - M.padding), dug end
             dug = true
+        elseif rise >= 0 then
+            -- A torch held level or upward goes out in open air, so the land must begin right in front of the worm.
+            if dug or run > M.bite then return dug and math.max(0, run - M.padding) or 0, dug end
         elseif not floor_under(x, y) then
             -- Open air with nothing to stand on: the dig stops short of it.
             return math.max(0, run - M.padding), dug
@@ -63,13 +72,14 @@ end
 
 -- The heading from a spot toward the goal and how far it can be dug; nil when the torch is no use from there.
 local function dig_from(from, goal)
+    local drums = wa.oil.all()
     local dx, dy = goal.x - from.x, goal.y - from.y
     if math.abs(dx) < M.min_across then return nil end
     local facing = dx < 0 and -1 or 1
     local rise = math.max(-M.max_rise, math.min(M.max_rise, -dy / math.abs(dx)))
     -- The straight heading first, then flatter ones, which come out of the land less often.
     for _, r in ipairs({ rise, rise / 2, 0 }) do
-        local run, dug = safe_run(from, facing, r, math.abs(dx))
+        local run, dug = safe_run(from, facing, r, math.abs(dx), drums)
         if dug and run >= M.min_dug then
             -- The angle from its tangent, by the series for small angles, as the torch only takes shallow ones.
             return { facing = facing, rise = r, run = run, aim = 0.5 + r * (1 - r * r / 3) * 57.3 / 180 }

@@ -16,11 +16,13 @@ M.actions = { require("action_bazooka"), require("action_grenade"), require("act
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
 M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2 }
+M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
 M.verbose = true     -- Also log every change of state.
 
 local count = 0
+local idle_run = 0
 local turn, machine
 
 local function say(text) wa.log("BRAIN " .. text) end
@@ -134,6 +136,12 @@ local base = {
             local status = ai.turn_status()
             say(string.format("turn %d %s: worm %d, %s: %s; planned in %.1f ms over %d frames (%.1f ms at most in one), %.1f s left%s", t.number, t.ok and "PASS" or t.action and "FAIL" or "IDLE", t.worm.id, t.action or "no action",
                 tostring(t.result), t.plan_ms or 0, t.plan_frames or 0, t.plan_worst_ms or 0, status:time_remaining() or -1, status:is_in_retreat_time() and " of retreat" or ""))
+            -- The tunnel test is over once every worm has stopped digging: the match is left instead of idling on.
+            idle_run = (t.ok or t.action) and 0 or idle_run + 1
+            if t.free_torch and idle_run >= M.idle_turns_end and ai.leave_match then
+                say(string.format("tunnel test over: %d turns in a row with nothing to dig", idle_run))
+                ai.leave_match()
+            end
         end,
         update = function(t)
             if t.ended or ai.turn_status():is_in_retreat_time() then return end
