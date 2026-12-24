@@ -1,4 +1,5 @@
--- Action "tunnel": the last resort for a worm that cannot get at anyone: dig with the blow torch toward the ground round the nearest enemy.
+-- Action "tunnel": the last resort for a worm that cannot get at anyone: walk as near as the ground allows to the floor round the nearest enemy, then dig the rest of the way with the blow torch.
+-- The dig is planned along the torch's line and kept inside the land: it ends a padding short of where the line would come out over a drop, so a worm does not dig itself into a fall or the water.
 -- An action is a module with usable(turn) and evaluator(turn).
 -- An evaluator has evaluate(), which returns a score from 0 to 1 and keeps the best plan it found in `plan`, and build(), which makes the execute states from that plan.
 -- Measured with torchtest.lua: the torch moves the worm about 0.52 px a frame for 250 frames at most (some 130 px), along the aim within about 20 degrees of level,
@@ -15,10 +16,18 @@ M.beside = { -16, 16, -26, 26 } -- Pixels across from the enemy where standing r
 M.beside_up = 12     -- The look starts this far above the enemy's middle.
 M.beside_drop = 30   -- Standing room further than this below or above the enemy is not beside it.
 M.min_across = 40    -- Pixels across the spot must be: the torch cannot dig up or down.
+M.walk_share = 0.5   -- Part of the turn time left the walk to the digging spot may take.
+M.starts = 60        -- The reachable spots nearest to the goal that are tried as the place to dig from.
+M.per_frame = 4      -- Spots rated in one frame.
+M.min_gain = 15      -- Pixels nearer to the goal the end of the dig must be than the worm is now.
+M.reach = 125        -- Pixels across one torch digs at most.
+M.step = 3           -- Pixels between the points of the line that are looked at.
+M.padding = 12       -- Pixels of land kept between the end of the dig and open air over a drop.
+M.floor_within = 8   -- Open air on the line is walked through when there is floor this near under the worm.
+M.under = 10         -- Land must reach this far under the line, or the tunnel's floor is too thin.
 M.min_dug = 10       -- Pixels moved under which the dig counts as failed.
 M.min_distance = 50  -- Pixels: nearer than this to the spot, digging is not worth the turn.
 M.max_rise = 0.36    -- The steepest the torch is aimed, as rise over run (20 degrees).
-M.arrive = 10        -- Pixels across from the spot at which the torch is put out.
 M.max_frames = 300   -- The dig is given up after this long.
 
 function M.usable(turn)
@@ -27,10 +36,54 @@ function M.usable(turn)
     return true
 end
 
+-- The floor right under a point of the line, when there is one.
+local function floor_under(x, y)
+    local stand = nav.stand({ x = x, y = y })
+    return stand and stand.y - y <= M.floor_within and stand.y - y >= -M.floor_within
+end
+
+-- How far across the torch may dig from `from` on this heading before the line leaves the land over a drop; 0 when it cannot start.
+-- `rise` is the line's rise over run, up positive.
+local function safe_run(from, facing, rise, want)
+    local far = math.min(M.reach, want)
+    local dug = false
+    for run = M.step, far, M.step do
+        local x, y = math.floor(from.x + facing * run), math.floor(from.y - rise * run)
+        if nav.solid(x, y) then
+            -- Inside the land: the tunnel needs land under it too.
+            if not nav.solid(x, y + M.under) then return math.max(0, run - M.padding), dug end
+            dug = true
+        elseif not floor_under(x, y) then
+            -- Open air with nothing to stand on: the dig stops short of it.
+            return math.max(0, run - M.padding), dug
+        end
+    end
+    return far, dug
+end
+
+-- The heading from a spot toward the goal and how far it can be dug; nil when the torch is no use from there.
+local function dig_from(from, goal)
+    local dx, dy = goal.x - from.x, goal.y - from.y
+    if math.abs(dx) < M.min_across then return nil end
+    local facing = dx < 0 and -1 or 1
+    local rise = math.max(-M.max_rise, math.min(M.max_rise, -dy / math.abs(dx)))
+    -- The straight heading first, then flatter ones, which come out of the land less often.
+    for _, r in ipairs({ rise, rise / 2, 0 }) do
+        local run, dug = safe_run(from, facing, r, math.abs(dx))
+        if dug and run >= M.min_dug then
+            -- The angle from its tangent, by the series for small angles, as the torch only takes shallow ones.
+            return { facing = facing, rise = r, run = run, aim = 0.5 + r * (1 - r * r / 3) * 57.3 / 180 }
+        end
+    end
+    return nil
+end
+
 function M.evaluator(turn)
     local E = { plan = nil, note = "" }
 
+    -- The first call finds the goal and the spots to dig from; the next ones rate a few spots each.
     function E:evaluate()
+        if self.starts then return self:rate() end
         local worm = turn.worm
         local enemy, away
         for _, other in ipairs(turn.enemies) do
@@ -41,9 +94,9 @@ function M.evaluator(turn)
             self.note = "no enemy"
             return 0
         end
-        -- Of the floor round that enemy, the spot nearest to this worm.
+        -- The goal: of the floor round that enemy, the spot nearest to this worm.
         -- The enemy is itself an obstacle in the nav data, so the search starts from standing room on either side of it.
-        local spot, near
+        local goal, near
         for _, side in ipairs(M.beside) do
             local start = nav.stand({ x = math.floor(enemy.x) + side, y = math.floor(enemy.y) - M.beside_up })
             if start and math.abs(start.y - enemy.y) <= M.beside_drop then
@@ -51,11 +104,11 @@ function M.evaluator(turn)
                 spots[#spots + 1] = start
                 for _, s in ipairs(spots) do
                     local d = scoring.distance(s, worm)
-                    if not near or d < near then spot, near = s, d end
+                    if not near or d < near then goal, near = s, d end
                 end
             end
         end
-        if not spot then
+        if not goal then
             self.note = "no floor round worm " .. enemy.id
             return 0
         end
@@ -63,52 +116,91 @@ function M.evaluator(turn)
             self.note = string.format("already %d px from the floor round worm %d", math.floor(near), enemy.id)
             return 0
         end
-        local dx, dy = spot.x - worm.x, spot.y - worm.y
-        if math.abs(dx) < M.min_across then
-            self.note = string.format("the floor round worm %d is above or below, and the torch digs across", enemy.id)
+        -- Where to dig from: the ground this worm can walk to, nearest to the goal first.
+        local reach = nav.reach(worm, { seconds = ai.turn_status():time_remaining() * M.walk_share })
+        local starts = reach.ground:spots(8)
+        local here = nav.stand(worm)
+        if here then starts[#starts + 1] = here end
+        table.sort(starts, function(a, b) return scoring.distance(a, goal) < scoring.distance(b, goal) end)
+        self.reach, self.goal, self.enemy, self.near = reach, goal, enemy, near
+        self.starts, self.next, self.left = starts, 1, nil
+        return nil
+    end
+
+    -- Rates the next few spots: the dig whose end comes nearest to the goal wins.
+    function E:rate()
+        local worm, goal = turn.worm, self.goal
+        local last = math.min(#self.starts, M.starts)
+        for i = self.next, math.min(last, self.next + M.per_frame - 1) do
+            local from = self.starts[i]
+            local dig = dig_from(from, goal)
+            if dig then
+                local left = scoring.distance({ x = from.x + dig.facing * dig.run, y = from.y - dig.rise * dig.run }, goal)
+                if left <= self.near - M.min_gain and (not self.left or left < self.left) then
+                    self.left = left
+                    self.plan = { reach = self.reach, from = from, goal = goal, enemy = self.enemy, dig = dig, stay = scoring.distance(from, worm) < 4 }
+                end
+            end
+        end
+        self.next = self.next + M.per_frame
+        if self.next <= last then return nil end
+        local plan = self.plan
+        if not plan then
+            self.note = string.format("no dig toward %d,%d by worm %d stays in the land (%d spots tried)", goal.x, goal.y, self.enemy.id, last)
             return 0
         end
-        -- The angle from its tangent, by the series for small angles, as the torch only takes shallow ones.
-        local rise = math.max(-M.max_rise, math.min(M.max_rise, -dy / math.max(math.abs(dx), 1)))
-        local slope = rise * (1 - rise * rise / 3) * 57.3
-        self.plan = { spot = spot, enemy = enemy, facing = dx < 0 and -1 or 1, aim = 0.5 + slope / 180 }
-        self.note = string.format("dig %s toward %d,%d by worm %d, %d px away, aim %.2f", dx < 0 and "left" or "right", spot.x, spot.y, enemy.id, math.floor(near), self.plan.aim)
+        self.note = string.format("%s %d,%d, then dig %s for %d px (aim %.2f) toward %d,%d by worm %d, %d px left of %d", plan.stay and "from" or "walk to", plan.from.x,
+            plan.from.y, plan.dig.facing < 0 and "left" or "right", math.floor(plan.dig.run), plan.dig.aim, goal.x, goal.y, self.enemy.id, math.floor(self.left), math.floor(self.near))
         return 0.5
     end
 
     function E:build()
         local plan = self.plan
+        local function failed(t, text)
+            t.result = text
+            return "finish"
+        end
         return {
-            initial = "ready",
+            initial = "go",
             states = {
+                -- Walking to the spot the dig starts from.
+                go = {
+                    enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from) end end,
+                    update = function(t)
+                        if not plan.move or plan.move.status == "done" then return "ready" end
+                        if not plan.move.running then return failed(t, "walk to the digging spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
+                    end,
+                },
                 ready = pause.state(pause.before_action, "light"),
+                -- The dig is worked out again from where the worm really stands.
                 light = {
                     enter = function() plan.tries = 0 end,
                     update = function(t)
-                        local ok, why = ai.use(t.worm, M.weapon, { aim = plan.aim, facing = plan.facing })
+                        if not nav.ready() then return end
+                        local at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
+                        local dig = dig_from(at, plan.goal)
+                        if not dig then return failed(t, string.format("no dig stays in the land from %d,%d, where the worm ended up", at.x, at.y)) end
+                        local ok, why = ai.use(t.worm, M.weapon, { aim = dig.aim, facing = dig.facing })
                         if ok then
-                            plan.from = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
+                            plan.dig, plan.at = dig, at
                             return "dig"
                         end
                         plan.tries = plan.tries + 1
-                        if why ~= "busy" or plan.tries >= 25 then
-                            t.result = M.weapon .. " refused (" .. tostring(why) .. ")"
-                            return "finish"
-                        end
+                        if why ~= "busy" or plan.tries >= 25 then return failed(t, M.weapon .. " refused (" .. tostring(why) .. ")") end
                     end,
                 },
-                -- Digging: put out once the worm is level with the spot; the torch also goes out by itself.
+                -- Digging: the torch is put out at the end of the planned run; it also goes out by itself.
                 dig = {
                     enter = function() plan.frames = 0 end,
                     update = function(t)
                         plan.frames = plan.frames + 1
                         local digging = ai.is_digging(t.worm)
-                        local there = (plan.spot.x - t.worm.x) * plan.facing <= M.arrive
-                        if digging and (there or plan.frames >= M.max_frames) then ai.stop_digging(t.worm) end
+                        local run = (t.worm.x - plan.at.x) * plan.dig.facing
+                        if digging and (run >= plan.dig.run or plan.frames >= M.max_frames) then ai.stop_digging(t.worm) end
                         if plan.frames < 5 or digging then return end
-                        t.ok = scoring.distance(plan.from, t.worm) >= M.min_dug
-                        t.result = string.format("dug from %d,%d to %d,%d in %d frames, toward %d,%d by worm %d", plan.from.x, plan.from.y, math.floor(t.worm.x), math.floor(t.worm.y),
-                            plan.frames, plan.spot.x, plan.spot.y, plan.enemy.id)
+                        t.ok = scoring.distance(plan.at, t.worm) >= M.min_dug
+                        t.result = string.format("dug from %d,%d to %d,%d in %d frames (planned %d px), toward %d,%d by worm %d", plan.at.x, plan.at.y, math.floor(t.worm.x),
+                            math.floor(t.worm.y), plan.frames, math.floor(plan.dig.run), plan.goal.x, plan.goal.y, plan.enemy.id)
                         return "finish"
                     end,
                 },
