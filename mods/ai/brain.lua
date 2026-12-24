@@ -69,6 +69,9 @@ local function evaluate_next(t)
     say(string.format("turn %d: %s: preference %.2f x evaluation %.2f = %.2f: %s", t.number, candidate.action.name, candidate.preference, evaluation, candidate.score,
         candidate.evaluator.note or ""))
     if candidate.score > 0 and (not t.best or candidate.score > t.best.score) then t.best = candidate end
+    -- Kept for the repro record of a turn that goes wrong; an evaluator marks a zero that is no problem as `quiet`.
+    t.notes[candidate.action.name] = { note = candidate.evaluator.note, score = candidate.score, info = candidate.evaluator.info }
+    if candidate.score <= 0 and not candidate.evaluator.quiet then t.problem = true end
     return false
 end
 
@@ -96,6 +99,7 @@ local base = {
         enter = function(t)
             t.enemies = worms.enemies(t.worm)
             t.candidates, t.next, t.best = candidates(t), 1, nil
+            t.notes, t.problem = {}, false
             t.plan_ms, t.plan_frames, t.plan_worst_ms = 0, 0, 0
         end,
         update = function(t)
@@ -136,6 +140,11 @@ local base = {
             local status = ai.turn_status()
             say(string.format("turn %d %s: worm %d, %s: %s; planned in %.1f ms over %d frames (%.1f ms at most in one), %.1f s left%s", t.number, t.ok and "PASS" or t.action and "FAIL" or "IDLE", t.worm.id, t.action or "no action",
                 tostring(t.result), t.plan_ms or 0, t.plan_frames or 0, t.plan_worst_ms or 0, status:time_remaining() or -1, status:is_in_retreat_time() and " of retreat" or ""))
+            -- A turn that failed, or that found nothing to do for a reason worth a look, is kept with its land for study.
+            if ai.repro and (t.action and not t.ok or not t.action and t.problem) then
+                ai.repro(t.action and "brain_fail" or "brain_idle", { turn = t.number, worm = t.worm, start = t.start, action = t.action, result = tostring(t.result),
+                    enemies = t.enemies, actions = t.notes, plan = t.best and t.best.evaluator.info })
+            end
             -- The tunnel test is over once every worm has stopped digging: the match is left instead of idling on.
             idle_run = (t.ok or t.action) and 0 or idle_run + 1
             if t.free_torch and idle_run >= M.idle_turns_end and ai.leave_match then
@@ -163,7 +172,7 @@ function M.on_turn(worm)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
-    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel" }
+    turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel" }
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")
 end

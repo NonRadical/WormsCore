@@ -929,7 +929,7 @@ int SeenAt(lua_State* L) {
 }
 }
 
-int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan) {
+int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, const Nav::FBans* Bans) {
     if (!FindNav() || Request() != 1) return 1;
     const char* Why = "";
     FSnapshot* Snapshot = TrySnapshot(&Why);
@@ -939,7 +939,7 @@ int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan) {
     int Platform = -1;
     if (!SnapToGround(Map, ToX, ToY, &Platform)) return 2;
     double Seconds = TurnSecondsLeft();
-    Nav::FReach Reach = Nav::Reach(Map, X, Y, Seconds <= 0 ? -1 : Seconds, bLethal);
+    Nav::FReach Reach = Nav::Reach(Map, X, Y, Seconds <= 0 ? -1 : Seconds, bLethal, Bans);
     std::vector<FMove> Moves;
     Nav::FPoint Origin = {0, 0};
     if (FLuaReach::FramesIn(Reach, Map, Platform, ToX) < 0 || !Trace(Map, Reach, Platform, ToX, Moves, &Origin)) return 2;
@@ -1089,4 +1089,14 @@ void OpenNav(lua_State* L) {
                                   {"sees", NavSees}, {"visible", NavVisible}, {"solid", NavSolid}, {nullptr, nullptr}};
     luaL_newlib(L, Functions);
     lua_setglobal(L, "nav");
+}
+
+bool UseMap(void (*Use)(const Nav::FMap& Map, void* User), void* User) {
+    const char* Why = "";
+    FSnapshot* Snap = TrySnapshot(&Why);
+    if (!Snap) return false;
+    ++Snap->Users;
+    Use(*Snap->Map, User);
+    Drop(Snap);
+    return true;
 }

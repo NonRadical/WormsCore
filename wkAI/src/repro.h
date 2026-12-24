@@ -1,0 +1,19 @@
+//Repro records: what a failure looked like, kept on disk so it can be studied after the match.
+#pragma once
+#include "internal.h"
+#include <string>
+
+namespace Nav {
+struct FMap;
+}
+
+//Calls Use with the navigation map as it is now; false when there is none.
+bool UseMap(void (*Use)(const Nav::FMap& Map, void* User), void* User);
+
+//True when records are kept: in a wkTest launch, or with the setting "ai": { "repro": 1 }.
+bool ReproOn();
+//Appends one record to wkAI\repro\repro.jsonl beside WA.exe, and saves the land it happened on unless that land is already there.
+//Data is a JSON value.
+void Repro(const char* Kind, const std::string& Data);
+//Adds `repro` to the table on top of the stack (the `ai` table).
+void OpenRepro(lua_State* L);

@@ -13,6 +13,7 @@ M.max_targets = 2      -- Enemies tried per firing spot, nearest first.
 M.spot_step = 12       -- Pixels between the spots asked of a reach.
 M.spots_per_frame = 1  -- Firing spots rated in one frame of planning.
 M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
+M.repro_off = 20       -- Pixels off its plan at which a shot is kept as a repro record.
 M.attack_share = 0.6   -- What a perfect hit is worth by itself; the rest of the score is the retreat spot's.
 M.fire_seconds = 3     -- Turn time kept for aiming and firing after the move to the firing spot.
 M.retreat_percent = 60 -- Share of the retreat time the retreat is planned with.
@@ -60,6 +61,12 @@ local function report()
     if watched.last then
         wa.log(string.format("BRAIN shot check: %s planned to go off at %d,%d, last seen at %d,%d (%d px off)", watched.weapon, watched.planned.x, watched.planned.y,
             math.floor(watched.last.x), math.floor(watched.last.y), math.floor(scoring.distance(watched.planned, watched.last))))
+        -- A shot that went off far from its plan is kept with its land for study.
+        local off = scoring.distance(watched.planned, watched.last)
+        if ai.repro and off > M.repro_off then
+            ai.repro("shot_off", { weapon = watched.weapon, from = watched.from, planned = watched.planned, last = { x = math.floor(watched.last.x), y = math.floor(watched.last.y) }, off = off,
+                shot = watched.shot, wind = watched.wind })
+        end
     end
     watched = nil
 end
@@ -225,7 +232,7 @@ function M.action(config)
                             if ok then
                                 t.ok = true
                                 if M.verbose then
-                                    watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y } }
+                                    watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y }, from = { x = at.x, y = at.y }, shot = shot, wind = wa.world.wind() }
                                     watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                 end
                                 return "charge"

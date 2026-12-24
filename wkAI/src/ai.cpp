@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "game.h"
 #include "move.h"
+#include "repro.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -205,6 +206,7 @@ int Open(lua_State* L) {
     luaL_newlib(L, Functions);
     OpenWeapons(L);
     OpenShot(L);
+    OpenRepro(L);
     lua_setglobal(L, "ai");
     bRetreatLogged = false;
     Logf("match started: nav and ai added to the match's Lua");

@@ -47,6 +47,7 @@ struct FRules {
     int TurnSeconds = 45;         //The scheme's turn time, 0 when turns are not timed; the default limit of a query.
     int WalkFrames = 0x1DA13;     //16.16 frames per pixel walked: WA's walk cycle covers 9 px in 0x10000 / 0xF5C frames.
     std::vector<FHazard> Hazards; //Zones to keep out of.
+    int JumpClear = 1;            //Pixels to either side a jump keeps from land while it is clear of the ground: a worm takes off a pixel from where it was planned to.
     int JumpWait = 21;            //Frames between the jump key and leaving the ground (measured in the game, not read from it).
 };
 
@@ -170,6 +171,9 @@ struct FArrival {
     int Origin; //The start this descends from (its number in the list of starts).
 };
 struct FStart { int Platform, X, Frames; };
+//A link a search must not use: a move that just failed in the game, named by its kind and where it starts.
+struct FBan { int Kind, X, Y; };
+typedef std::vector<FBan> FBans;
 
 //What a worm standing at one spot can get to within a time limit.
 struct FReach {
@@ -188,8 +192,8 @@ struct FReach {
 //`Seconds`: how long the worm may travel; negative takes the turn time of the rules, 0 is no limit.
 //`bCanTakeLethalDrops`: also use the drops that hurt (the worm has a parachute, or does not mind).
 //The search goes on from where they land.
-FReach Reach(const FMap& Map, int X, int Y, double Seconds = -1, bool bCanTakeLethalDrops = false);
+FReach Reach(const FMap& Map, int X, int Y, double Seconds = -1, bool bCanTakeLethalDrops = false, const FBans* Bans = nullptr);
 //The same from any number of starts (each with the time already spent), using only link kinds in `Kinds` (bit per ELinkKind).
-FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int LimitFrames);
+FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int LimitFrames, const FBans* Bans = nullptr);
 
 }

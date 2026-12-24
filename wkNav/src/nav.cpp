@@ -18,6 +18,9 @@ FBody DefaultBody() {
 }
 
 namespace {
+const int GroundNear = 4; //A jumping worm with land this near under it is taking off or landing.
+const int BanWithin = 3; //Pixels a link's start may be from a banned one and still be it.
+
 int Mul16(int A, int B) {
     return static_cast<int>((static_cast<long long>(A) * B) >> 16);
 }
@@ -92,6 +95,8 @@ bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FP
         LastY = Fy;
         int Ix = Fx >> 16, Iy = Fy >> 16;
         if ((Ix != Px || Iy != Py) && !IsFree(Ix, Iy)) return false;
+        //Clear of the ground, the worm must also fit a little to either side.
+        if (Rules.JumpClear > 0 && IsFree(Ix, Iy + GroundNear) && (!IsFree(Ix - Rules.JumpClear, Iy) || !IsFree(Ix + Rules.JumpClear, Iy))) return false;
         const bool bHazard = (Cell(Ix, Iy) & ECell::Hazard) != 0;
         if (bHazard && !bInHazard) return false;
         bInHazard = bHazard;
@@ -409,7 +414,7 @@ int FReach::FramesAt(const FMap& Map, int Platform, int X) const {
 
 //Earliest arrivals first.
 //A platform keeps every arrival that walking over from an earlier one does not beat.
-FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int Limit) {
+FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int Limit, const FBans* Bans) {
     const int Count = static_cast<int>(Map.Platforms.size());
     FReach Out;
     Out.Limit = Limit;
@@ -442,6 +447,10 @@ FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Ki
         for (int I = P.Links; I < P.Links + P.LinkCount; ++I) {
             const FLink& Link = Map.Links[I];
             if (!((Kinds >> Link.Kind) & 1)) continue;
+            bool bBanned = false;
+            if (Bans)
+                for (const FBan& Ban : *Bans) bBanned = bBanned || (Ban.Kind == Link.Kind && abs(Ban.X - Link.X0) <= BanWithin && abs(Ban.Y - Link.Y0) <= BanWithin);
+            if (bBanned) continue;
             int When = At.Frames + Map.WalkTime(Link.X0 - At.X) + Link.Frames;
             if (Limit >= 0 && When > Limit) continue;
             Open.push({Link.To, Link.X1, When, I, At.Origin});
@@ -456,7 +465,7 @@ FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Ki
     return Out;
 }
 
-FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalDrops) {
+FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalDrops, const FBans* Bans) {
     //A worm at rest can sit a pixel or two off the standing cell, so look just around its position.
     int Start = -1;
     const int Near[] = {0, 1, -1, 2, -2};
@@ -467,13 +476,13 @@ FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalD
     std::vector<FStart> Starts;
     if (Start >= 0) Starts.push_back({Start, X, 0});
     //With every kind of move for the times; then again with less, to learn the hardest move each platform needs.
-    FReach Out = ReachFrom(Map, Starts, bCanTakeLethalDrops ? SafeMoves | 1u << ELinkKind::LethalFall : SafeMoves, Limit);
+    FReach Out = ReachFrom(Map, Starts, bCanTakeLethalDrops ? SafeMoves | 1u << ELinkKind::LethalFall : SafeMoves, Limit, Bans);
     Out.Start = Start;
     for (size_t Id = 0; Id < Out.Need.size(); ++Id) Out.Need[Id] = bCanTakeLethalDrops ? ELinkKind::LethalFall : ELinkKind::Jump;
     const unsigned Easier[3] = {SafeMoves, 1u << ELinkKind::Walk | 1u << ELinkKind::Fall, 1u << ELinkKind::Walk};
     const ELinkKind::Type Needs[3] = {ELinkKind::Jump, ELinkKind::Fall, ELinkKind::Walk};
     for (int Pass = bCanTakeLethalDrops ? 0 : 1; Pass < 3; ++Pass) {
-        FReach Less = ReachFrom(Map, Starts, Easier[Pass], Limit);
+        FReach Less = ReachFrom(Map, Starts, Easier[Pass], Limit, Bans);
         for (size_t Id = 0; Id < Out.Need.size(); ++Id) {
             if (Less.Via[Id] == -2) continue;
             Out.Need[Id] = Needs[Pass];

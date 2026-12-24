@@ -27,7 +27,7 @@ struct FMovePlan {
 
 //Plans ground moves from one standing position to another on the land as it is now, within the turn time left.
 //0 planned, 1 the data is not ready, 2 no way there.
-int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan);
+int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, const Nav::FBans* Bans = nullptr);
 
 //Starts a move for the worm and pushes its handle; the options table (or nothing) is at OptionsIndex.
 int StartMove(lua_State* L, BYTE* Worm, const FMovePlan& Plan, bool bLethal, int OptionsIndex);

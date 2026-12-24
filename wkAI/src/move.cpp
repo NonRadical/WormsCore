@@ -3,6 +3,7 @@
 //A flight chases a point a little ahead of the worm on the planned path (the pilot first written for wkTest's flight scenario).
 #include "move.h"
 #include "game.h"
+#include "repro.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -342,6 +343,7 @@ struct FMoveState {
     int Still = 0, LastX = 0, LastY = 0; //Frames the worm has rested on the ground without moving.
     int WalkSeenX = 0, WalkStuck = 0, WalkDir = 0, Reversals = 0;
     bool bLeftGround = false, bRetried = false;
+    Nav::FBans Bans;       //Moves that went wrong in this move: the way is not planned through them again.
     const char* Pending = ""; //Why the move fails when no way is found after a flight went wrong.
     int FuelStart = 0, FuelUsed = 0;
     int DropCorner = -1;  //The corner of the pilot's path that is the planned drop point.
@@ -381,12 +383,29 @@ int FramesLeft(const FMoveState& Move) {
     return Left;
 }
 
+//The move as a repro record: where the worm is, what it was doing and the whole plan.
+std::string MoveJson(const FMoveState* Move, const char* Why) {
+    char Text[256];
+    const FMovePlan& Plan = Move->Plan;
+    sprintf_s(Text, "{\"why\":\"%s\",\"at\":[%d,%d],\"state\":%d,\"target\":[%d,%d],\"frames\":%d,\"replans\":%d,\"step\":%d,\"flight\":%s,\"flying\":%s,\"steps\":[", Why, Game::X(Move->Worm),
+              Game::Y(Move->Worm), Game::State(Move->Worm), Plan.Target.X, Plan.Target.Y, Move->Frames, Move->Replans, Move->Step, Plan.bFlight ? "true" : "false",
+              Move->Phase == EPhase::Flight ? "true" : "false");
+    std::string Out = Text;
+    for (size_t I = 0; I < Plan.Steps.size(); ++I) {
+        const FStep& S = Plan.Steps[I];
+        sprintf_s(Text, "%s{\"kind\":\"%s\",\"from\":[%d,%d],\"to\":[%d,%d],\"frames\":%d}", I ? "," : "", StepName(S.Kind), S.From.X, S.From.Y, S.To.X, S.To.Y, S.Frames);
+        Out += Text;
+    }
+    return Out + "]}";
+}
+
 //Ends a move: lets go of the keys and drops a worm still in the air out of its jet pack unless it arrived.
 //The script hears of it through the handle; on_done is called from the next ai.tick().
 void Finish(FMoveState* Move, EStatus Status, const char* Reason, bool bTouchWorm) {
     if (Move->Status != EStatus::Running) return;
     Move->Status = Status;
     Move->Reason = Reason;
+    if (Status == EStatus::Failed && ReproOn()) Repro("move_failed", MoveJson(Move, Reason));
     if (bTouchWorm) {
         Press(Move->Worm, false, false, false);
         if (Status != EStatus::Done && Game::Flying(Move->Worm)) Game::SetState(Move->Worm, Game::StateFalling);
@@ -406,8 +425,18 @@ void Fail(FMoveState* Move, const char* Reason) {
     Finish(Move, EStatus::Failed, Reason, true);
 }
 
+//The step in hand did not go as planned: the next plan must find another way.
+void BanStep(FMoveState* Move) {
+    if (Move->Step < 0 || Move->Step >= static_cast<int>(Move->Plan.Steps.size())) return;
+    const FStep& S = Move->Plan.Steps[Move->Step];
+    if (S.Kind == Nav::ELinkKind::Walk) return;
+    Move->Bans.push_back({S.Kind, S.From.X, S.From.Y});
+    Logf("move: %s from %d,%d is not used again in this move", StepName(S.Kind), S.From.X, S.From.Y);
+}
+
 void BeginReplan(FMoveState* Move, const char* Why) {
     Logf("move: %s at %d,%d; planning the way again", Why, Game::X(Move->Worm), Game::Y(Move->Worm));
+    if (ReproOn()) Repro("move_replan", MoveJson(Move, Why));
     Press(Move->Worm, false, false, false);
     Move->Phase = EPhase::Replan;
     Move->Wait = 0;
@@ -501,10 +530,16 @@ void GroundFrame(FMoveState* Move) {
         if (bDrop) {
             //Walk off the edge.
             Press(Worm, false, S.Dir < 0, S.Dir > 0);
-            if (abs(X - S.From.X) > EdgeOvershoot || Move->Wait > WalkStuckFrames) BeginReplan(Move, "the drop did not start");
+            if (abs(X - S.From.X) > EdgeOvershoot || Move->Wait > WalkStuckFrames) {
+                BanStep(Move);
+                BeginReplan(Move, "the drop did not start");
+            }
         } else if (Move->Wait > JumpRetryFrames) {
             //The jump key was not taken: once more, then plan again.
-            if (Move->bRetried) return BeginReplan(Move, "the jump did not start");
+            if (Move->bRetried) {
+                BanStep(Move);
+                return BeginReplan(Move, "the jump did not start");
+            }
             Move->bRetried = true;
             Move->Wait = 0;
             PressJump(Worm, S);
@@ -518,6 +553,7 @@ void GroundFrame(FMoveState* Move) {
     }
     if (abs(X - S.To.X) > LandWithin || abs(Y - S.To.Y) > LandWithin) {
         Logf("move: %s from %d,%d planned to %d,%d", StepName(S.Kind), S.From.X, S.From.Y, S.To.X, S.To.Y);
+        BanStep(Move);
         return BeginReplan(Move, "came down away from the planned landing");
     }
     NextStep(Move);
@@ -617,7 +653,7 @@ void Tick(FMoveState* Move) {
         if (Move->Still < 3 && ++Move->Wait <= AirFrames) return;
         if (!Move->bReplan || Move->Replans >= MaxReplans) return Fail(Move, *Move->Pending ? Move->Pending : Move->bReplan ? "stuck" : "blocked");
         FMovePlan Again;
-        int Result = PlanGround(X, Y, Move->Plan.Target.X, Move->Plan.Target.Y, Move->bLethal, &Again);
+        int Result = PlanGround(X, Y, Move->Plan.Target.X, Move->Plan.Target.Y, Move->bLethal, &Again, &Move->Bans);
         if (Result == 1) {
             //The data is behind the land: try again next frame.
             if (++Move->Wait > NotReadyFrames) Fail(Move, "blocked");

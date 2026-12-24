@@ -29,7 +29,7 @@ if ($LASTEXITCODE -ne 0) { throw "import library failed" }
 
 # /EHa: the Lua inside wkLua.dll raises its errors with longjmp, which unwinds C++ objects only when every call is taken as able to raise.
 $nav = Join-Path $root "..\wkNav\src"
-$cl = "cl /nologo /LD /O2 /MT /EHa /W4 /Fo`"$out\\`" /Fe`"$out\wkAI.dll`" `"$root\src\ai.cpp`" `"$root\src\bind_nav.cpp`" `"$root\src\move.cpp`" `"$root\src\weapons.cpp`" `"$root\src\shot.cpp`" `"$nav\nav.cpp`" `"$nav\air.cpp`" `"$nav\sight.cpp`" /link /NOLOGO /NOIMPLIB /NOEXP user32.lib `"$out\wkLua.lib`""
+$cl = "cl /nologo /LD /O2 /MT /EHa /W4 /Fo`"$out\\`" /Fe`"$out\wkAI.dll`" `"$root\src\ai.cpp`" `"$root\src\bind_nav.cpp`" `"$root\src\move.cpp`" `"$root\src\weapons.cpp`" `"$root\src\shot.cpp`" `"$root\src\repro.cpp`" `"$nav\nav.cpp`" `"$nav\air.cpp`" `"$nav\sight.cpp`" /link /NOLOGO /NOIMPLIB /NOEXP user32.lib `"$out\wkLua.lib`""
 cmd /c "`"$vcvars`" x86 >nul && $cl"
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 Write-Host "Built $out\wkAI.dll"
