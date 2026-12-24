@@ -12,10 +12,10 @@ local worms = require("worms")
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance") }
+M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
-M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3 }
+M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2 }
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
 M.verbose = true     -- Also log every change of state.
@@ -28,6 +28,8 @@ local function say(text) wa.log("BRAIN " .. text) end
 -- A worm's preference for an action; the place to give worms their own tastes.
 function M.preference(worm, action)
     -- "wkai=brain-bomb" is the bombing run's test: no other attack is used, and a worm with no run to fly may still fly somewhere better.
+    -- "wkai=brain-tunnel" is the blow torch's test: nothing else is used, and a worm without a torch is given one.
+    if ai.arg("wkai") == "brain-tunnel" then return action.name == "tunnel" and 1 or 0 end
     if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end
     return M.preferences[action.name] or 0
 end
@@ -153,7 +155,7 @@ function M.on_turn(worm)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
-    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = free_jetpack }
+    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel" }
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")
 end

@@ -129,6 +129,25 @@ int WeaponsIsUsing(lua_State* L) {
     return 1;
 }
 
+//The state of a worm digging with the blow torch.
+const int StateTorching = 0x71;
+
+//ai.is_digging(worm): true while the worm digs with the blow torch.
+int WeaponsIsDigging(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    lua_pushboolean(L, Worm && Game::State(Worm) == StateTorching);
+    return 1;
+}
+
+//ai.stop_digging(worm): presses fire again, which puts the blow torch out; false when the worm is not digging.
+int WeaponsStopDigging(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    bool bDigging = Worm && Field<int>(Worm, Game::WormTurn) && Game::State(Worm) == StateTorching;
+    if (bDigging) Game::Message(Worm, Game::MessageFire);
+    lua_pushboolean(L, bDigging);
+    return 1;
+}
+
 //ai.usable_in_flight(weapon): whether a worm in flight may use it.
 int WeaponsUsableInFlight(lua_State* L) {
     lua_pushboolean(L, UsableInFlight(ToWeapon(L, 1)));
@@ -157,6 +176,6 @@ void WeaponsReset() {
 }
 
 void OpenWeapons(lua_State* L) {
-    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
