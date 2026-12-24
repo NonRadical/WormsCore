@@ -1,0 +1,129 @@
+-- Exercises the nav API once a turn and logs what it finds. A line starting with "SELFTEST FAIL" is a bug.
+
+local worms = require("worms")
+
+local M = {}
+
+local problems = 0
+
+local function check(ok, what)
+    if ok then return end
+    problems = problems + 1
+    wa.log("SELFTEST FAIL: " .. what)
+end
+
+local function check_set(name, set, other, worm)
+    local t0 = ai.clock_ms()
+    local areas, spans, spots = set:areas(), set:spans(), set:spots(16)
+    local ms = ai.clock_ms() - t0
+    local columns = 0
+    for _, span in ipairs(spans) do
+        columns = columns + span.x1 - span.x0 + 1
+        check(span.x0 <= span.x1 and span.frames ~= nil, name .. " span is malformed")
+    end
+    local length = 0
+    for _, area in ipairs(areas) do length = length + area.length end
+    check(length == columns, string.format("%s: areas hold %d columns, spans %d", name, length, columns))
+
+    local routed, moves = 0, 0
+    for i, spot in ipairs(spots) do
+        check(set:contains(spot), name .. " spot is not contained in its own set")
+        check(set:frames_at(spot) == spot.frames, name .. " frames_at differs from the spot's frames")
+        if other then check(not other:contains(spot), name .. " spot is also in the other set") end
+        if i % 4 == 1 then
+            local route = set:route(spot)
+            check(route ~= nil, string.format("%s: no route to %d,%d", name, spot.x, spot.y))
+            if route then
+                routed = routed + 1
+                local list, frames = route, 0
+                if route.flight then
+                    list = route.after
+                    frames = route.flight.frames
+                    check(#route.flight.points >= 2 and route.flight.fuel > 0, name .. " flight is malformed")
+                end
+                for _, move in ipairs(list) do frames = frames + move.frames end
+                moves = moves + #list
+                local last = list[#list]
+                if last then
+                    check(last.to.x == spot.x and last.to.y == spot.y, string.format("%s: route ends at %d,%d, wanted %d,%d", name, last.to.x, last.to.y, spot.x, spot.y))
+                end
+                check(frames == spot.frames, string.format("%s: route takes %d frames, the spot says %d", name, frames, spot.frames))
+            end
+        end
+    end
+    local near = set:nearest(worm)
+    check((near ~= nil) == (#spans > 0), name .. " nearest disagrees with the spans")
+    wa.log(string.format("  %s: %d areas, %d spans, %d columns, %d spots; %d routes (%d moves); listed in %.2f ms", name, #areas, #spans, columns, #spots, routed, moves, ms))
+    return spans, spots
+end
+
+function M.run(worm)
+    local t0 = ai.clock_ms()
+    local reach = nav.reach(worm)
+    local reach_ms = ai.clock_ms() - t0
+    local enemies = worms.enemies(worm)
+    wa.log(string.format("turn of worm %d (team %d) at %d,%d: %d enemies, %s s left; reach in %.2f ms",
+        worm.id, worm.team, math.floor(worm.x), math.floor(worm.y), #enemies, tostring(ai.turn_status():time_remaining()), reach_ms))
+
+    local spans, spots = check_set("ground", reach.ground, nil, worm)
+    check(reach.ground == reach.ground, "reach.ground is a new object each time")
+
+    -- Visibility of the whole reach, of one area, one span and one spot.
+    t0 = ai.clock_ms()
+    local seen = nav.visible(reach, enemies)
+    local seen_ms = ai.clock_ms() - t0
+    local exposed, hidden = seen:exposed(), seen:hidden()
+    check(#exposed + #hidden == #seen:spans(), "exposed and hidden do not add up to the spans")
+    local columns = 0
+    for _, span in ipairs(seen:spans()) do columns = columns + span.x1 - span.x0 + 1 end
+    local total = 0
+    for _, span in ipairs(spans) do total = total + span.x1 - span.x0 + 1 end
+    check(columns == total, string.format("visibility covers %d columns, the reach has %d", columns, total))
+    wa.log(string.format("  seen by the enemies: %.0f%% (%d exposed spans, %d hidden) in %.2f ms", seen:fraction() * 100, #exposed, #hidden, seen_ms))
+
+    if #enemies > 0 and #spots > 0 then
+        local one = nav.visible(reach.ground, enemies[1], {by = true})
+        check(one:fraction() <= seen:fraction() + 0.0001, "one enemy sees more than all of them")
+        local by_all = nav.visible(reach, enemies, {by = true})
+        check(math.abs(by_all:fraction() - seen:fraction()) < 0.0001, "by = true changes what is seen")
+        for _, span in ipairs(by_all:exposed()) do check(#span.by >= 1, "an exposed span names no eye") end
+        local spot = spots[1]
+        local at = seen:at(spot)
+        local direct = false
+        for _, enemy in ipairs(enemies) do direct = direct or nav.sees(enemy, spot) end
+        check(at == direct, "seen:at disagrees with nav.sees")
+        check(nav.visible(spot, enemies):at(spot) == direct, "a spot as target disagrees with nav.sees")
+        local area = reach.ground:areas()[1]
+        check(#nav.visible(area, enemies):spans() > 0, "an area as target gives nothing")
+        check(#nav.visible(spans[1], enemies):spans() > 0, "a span as target gives nothing")
+        check(#nav.visible({spans[1], spot}, enemies):spans() > 0, "a list as target gives nothing")
+        check(nav.spot(spot).area == spot.area and nav.stand(spot).y == spot.y, "nav.spot or nav.stand disagrees with the spot")
+    end
+
+    if reach:has_air() then
+        t0 = ai.clock_ms()
+        local air_spans = reach.air:spans()
+        wa.log(string.format("  flight search in %.2f ms", ai.clock_ms() - t0))
+        check_set("air", reach.air, reach.ground, worm)
+        if #air_spans > 0 then
+            wa.log(string.format("  air ground seen by the enemies: %.0f%%", nav.visible(reach.air, enemies):fraction() * 100))
+        end
+    end
+
+    wa.log(string.format("  self test done, %d problems so far", problems))
+end
+
+local checked = false
+
+function M.on_turn(worm)
+    checked = false
+end
+
+function M.on_frame(worm)
+    -- The navigation data lags the land by a frame or two, so wait until it is current.
+    if checked or not nav.ready() then return end
+    checked = true
+    M.run(worm)
+end
+
+return M

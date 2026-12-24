@@ -1,0 +1,154 @@
+-- The worm's turn as a state machine: await_ready, planning, execute (built by the chosen action, with its own phases), finish.
+-- Planning lists the actions the worm can use by its preference, evaluates them in that order, a step a frame, and has the best one build the execute state.
+-- A choice's score is preference times evaluation, both from 0 to 1, so evaluating stops once the next preference cannot beat the best score.
+-- One line "BRAIN turn N PASS|FAIL|IDLE" per turn says what was done (IDLE: nothing scored); "wkai=brain-free" lets a worm fly without a jet pack in stock, for tests.
+
+local hsm = require("hsm")
+local scoring = require("scoring")
+local worms = require("worms")
+
+local M = {}
+
+-- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
+M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack") }
+
+-- How much a worm likes each action, from 0 to 1; an action left out is never used.
+M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4 }
+
+M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
+M.verbose = true     -- Also log every change of state.
+
+local count = 0
+local turn, machine
+
+local function say(text) wa.log("BRAIN " .. text) end
+
+-- A worm's preference for an action; the place to give worms their own tastes.
+function M.preference(worm, action)
+    -- "wkai=brain-bomb" is the bombing run's test: no other attack is used, and a worm with no run to fly may still fly somewhere better.
+    if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end
+    return M.preferences[action.name] or 0
+end
+
+-- The actions the worm can use now, most preferred first.
+local function candidates(t)
+    local list = {}
+    for _, action in ipairs(M.actions) do
+        local preference = scoring.clamp(M.preference(t.worm, action))
+        local usable, why = action.usable(t)
+        if usable and preference > 0 then list[#list + 1] = { action = action, preference = preference }
+        else say(string.format("turn %d: %s left out: %s", t.number, action.name, usable and "no preference for it" or tostring(why))) end
+    end
+    table.sort(list, function(a, b) return a.preference > b.preference end)
+    return list
+end
+
+-- Gives the next candidate one frame of evaluation and keeps the highest score in t.best; true once no candidate is left that could beat it.
+local function evaluate_next(t)
+    local list = t.candidates
+    local candidate = list[t.next]
+    if not candidate then return true end
+    -- An evaluation is at most 1, so this one and all after it score at most their preference.
+    if t.best and candidate.preference <= t.best.score then
+        say(string.format("turn %d: %d not evaluated: preference %.2f and lower cannot beat %.2f", t.number, #list - t.next + 1, candidate.preference, t.best.score))
+        return true
+    end
+    -- An evaluator may take several frames: it returns nil until it has its score.
+    candidate.evaluator = candidate.evaluator or candidate.action.evaluator(t)
+    local evaluation = candidate.evaluator:evaluate()
+    if evaluation == nil then return false end
+    evaluation = scoring.clamp(evaluation)
+    t.next = t.next + 1
+    candidate.score = candidate.preference * evaluation
+    say(string.format("turn %d: %s: preference %.2f x evaluation %.2f = %.2f: %s", t.number, candidate.action.name, candidate.preference, evaluation, candidate.score,
+        candidate.evaluator.note or ""))
+    if candidate.score > 0 and (not t.best or candidate.score > t.best.score) then t.best = candidate end
+    return false
+end
+
+local base = {
+    turn = { initial = "await_ready" },
+
+    -- Waits for the worm to come to rest and for nav data that matches the land.
+    await_ready = {
+        parent = "turn",
+        update = function(t)
+            t.waited = t.waited + 1
+            if t.waited >= M.settle_frames and nav.ready() then return "planning" end
+        end,
+    },
+
+    -- Each frame one action gets one step of its evaluation, so a turn's planning is spread over frames.
+    planning = {
+        parent = "turn",
+        enter = function(t)
+            t.enemies = worms.enemies(t.worm)
+            t.candidates, t.next, t.best = candidates(t), 1, nil
+            t.plan_ms, t.plan_frames, t.plan_worst_ms = 0, 0, 0
+        end,
+        update = function(t)
+            local started = ai.clock_ms()
+            local done = evaluate_next(t)
+            local took = ai.clock_ms() - started
+            t.plan_ms = t.plan_ms + took
+            if not done then
+                t.plan_frames = t.plan_frames + 1
+                t.plan_worst_ms = math.max(t.plan_worst_ms, took)
+                return
+            end
+            local best = t.best
+            if not best then
+                t.result = "nothing to do"
+                return "finish"
+            end
+            -- The winner builds its states, which go inside execute under its name.
+            local name = best.action.name
+            local built = best.evaluator:build()
+            t.action = name
+            t.states[name] = { parent = "execute", initial = name .. "." .. built.initial }
+            for state, handlers in pairs(built.states) do
+                t.states[name .. "." .. state] = { parent = name, enter = handlers.enter, update = handlers.update, exit = handlers.exit }
+            end
+            return name
+        end,
+    },
+
+    -- The chosen action's states are added here by planning.
+    execute = { parent = "turn" },
+
+    -- Ends the turn: a worm that used no weapon skips its go, one that did has its retreat time running.
+    finish = {
+        parent = "turn",
+        enter = function(t)
+            local status = ai.turn_status()
+            say(string.format("turn %d %s: worm %d, %s: %s; planned in %.1f ms over %d frames (%.1f ms at most in one), %.1f s left%s", t.number, t.ok and "PASS" or t.action and "FAIL" or "IDLE", t.worm.id, t.action or "no action",
+                tostring(t.result), t.plan_ms or 0, t.plan_frames or 0, t.plan_worst_ms or 0, status:time_remaining() or -1, status:is_in_retreat_time() and " of retreat" or ""))
+        end,
+        update = function(t)
+            if t.ended or ai.turn_status():is_in_retreat_time() then return end
+            t.ended = ai.use(t.worm, "skip_go")
+        end,
+    },
+}
+
+function M.on_turn(worm)
+    -- A turn the game ended before the machine got to finish still gets its line.
+    if machine and not machine:is_in("finish") then
+        say(string.format("turn %d %s: worm %d, %s: the turn ended in state %s%s", turn.number, turn.ok and "PASS" or "FAIL", turn.worm_id, turn.action or "no action",
+            tostring(machine:current()), turn.note and " (" .. turn.note .. ")" or ""))
+    end
+    count = count + 1
+    -- Each turn has its own table of states, since the execute states are built for the turn.
+    local states = {}
+    for name, state in pairs(base) do states[name] = state end
+    turn = { number = count, worm = worm, worm_id = worm.id, waited = 0, states = states, free_jetpack = ai.arg("wkai") ~= "brain" }
+    machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
+    machine:go("turn")
+end
+
+function M.on_frame(worm)
+    turn.worm = worm
+    machine:update()
+end
+
+return M

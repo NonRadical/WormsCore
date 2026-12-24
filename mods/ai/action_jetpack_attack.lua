@@ -1,0 +1,125 @@
+-- Action "jetpack_attack": fly over an enemy, let dynamite go, and fly on to the best scoring spot the retreat time allows.
+-- An action is a module with usable(turn) and evaluator(turn).
+-- An evaluator has evaluate(), which returns a score from 0 to 1 and keeps the best plan it found in `plan`, and build(), which makes the execute states from that plan.
+-- evaluate() is called once a frame until it returns a number, so one that has more to do than fits a frame returns nil and goes on at the next call.
+
+local scoring = require("scoring")
+
+local M = { name = "jetpack_attack" }
+
+M.weapon = "dynamite"
+M.heights = { 40, 60, 90, 130 } -- Pixels above the target tried for the drop point, lowest first.
+M.max_targets = 4               -- Only the nearest enemies are planned for.
+M.attack_share = 0.5            -- What a drop on an enemy is worth by itself; the rest of the score is the retreat spot's.
+M.drop_tries = 10               -- Frames the drop is tried for at the drop point.
+
+-- Whether the worm has what the action needs; false comes with the reason.
+function M.usable(turn)
+    if not turn.free_jetpack and turn.worm:ammo("jet_pack") == 0 then return false, "no jet pack" end
+    if turn.worm:ammo(M.weapon) == 0 then return false, "no " .. M.weapon end
+    return true
+end
+
+-- The reach through the lowest drop point over a target the worm can fly to; without one, why the last height tried failed.
+local function over(worm, target)
+    local problem
+    for _, up in ipairs(M.heights) do
+        local reach = nav.reach(worm, { drop_at = { x = math.floor(target.x), y = math.floor(target.y) - up } })
+        if reach.drop then return reach end
+        problem = reach.drop_problem
+    end
+    return nil, problem
+end
+
+function M.evaluator(turn)
+    local E = { plan = nil, note = "" }
+
+    -- For each of the nearest enemies: a drop point over it and the best retreat spot out of the blast.
+    function E:evaluate()
+        local worm = turn.worm
+        local targets = {}
+        for _, enemy in ipairs(turn.enemies) do targets[#targets + 1] = enemy end
+        table.sort(targets, function(a, b) return scoring.distance(a, worm) < scoring.distance(b, worm) end)
+        local best
+        local problems = {}
+        for i = 1, math.min(#targets, M.max_targets) do
+            local target = targets[i]
+            local reach, problem = over(worm, target)
+            if reach then
+                local spot, score = scoring.best(reach.air:spots(8), turn.enemies, function(s) return scoring.distance(s, target) > scoring.blast_radius end)
+                if spot and (not best or score > best.spot_score) then best = { reach = reach, target = target, spot = spot, spot_score = score } end
+                if not spot then problems[#problems + 1] = "worm " .. target.id .. " no retreat spot in time" end
+            else
+                problems[#problems + 1] = "worm " .. target.id .. " " .. tostring(problem)
+            end
+        end
+        if not best then
+            self.note = #problems > 0 and table.concat(problems, ", ") or "no enemy"
+            return 0
+        end
+        self.plan = best
+        self.note = string.format("worm %d at %d,%d, drop at %d,%d after %d frames, retreat to %d,%d (spot score %.2f, %d frames in all, %d px from the target)",
+            best.target.id, math.floor(best.target.x), math.floor(best.target.y), best.reach.drop.x, best.reach.drop.y, best.reach.drop.frames, best.spot.x, best.spot.y,
+            best.spot_score, best.spot.frames, math.floor(scoring.distance(best.spot, best.target)))
+        return M.attack_share + (1 - M.attack_share) * best.spot_score
+    end
+
+    function E:build()
+        local plan = self.plan
+        local function failed(t)
+            t.result = "move " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")"
+            return "finish"
+        end
+        return {
+            initial = "approach",
+            states = {
+                -- Flying to the drop point.
+                approach = {
+                    enter = function(t)
+                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0 })
+                    end,
+                    update = function(t)
+                        if not plan.move.running then return failed(t) end
+                        if plan.move.at_drop then return "drop" end
+                    end,
+                },
+                -- At the drop point: let the weapon go.
+                drop = {
+                    enter = function() plan.tries = 0 end,
+                    update = function(t)
+                        if not plan.move.running then return failed(t) end
+                        local ok, why = ai.use(t.worm, M.weapon)
+                        if ok then
+                            plan.dropped_at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
+                            return "retreat"
+                        end
+                        plan.tries = plan.tries + 1
+                        if why ~= "busy" or plan.tries >= M.drop_tries then
+                            -- No attack this turn: the flight goes on to the spot all the same.
+                            plan.refused = why
+                            return "retreat"
+                        end
+                    end,
+                },
+                -- Flying on to the spot, and any ground moves after the landing.
+                retreat = {
+                    update = function(t)
+                        if plan.move.running then return end
+                        if plan.move.status ~= "done" then return failed(t) end
+                        if plan.dropped_at then
+                            t.ok = true
+                            t.result = string.format("dropped %s at %d,%d and reached the spot", M.weapon, plan.dropped_at.x, plan.dropped_at.y)
+                        else
+                            t.result = "reached the spot, but the drop was refused (" .. tostring(plan.refused) .. ")"
+                        end
+                        return "finish"
+                    end,
+                },
+            },
+        }
+    end
+
+    return E
+end
+
+return M

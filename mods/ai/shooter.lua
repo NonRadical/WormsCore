@@ -1,0 +1,270 @@
+-- Makes the actions that shoot or throw a weapon from the ground: go to a firing spot, fire, retreat on foot.
+-- Firing spots are looked for among the spots the worm can walk and jump to first, and only when none gives a shot among those it can fly to.
+-- The shot itself is worked out by ai.shot, which flies tries through the land.
+
+local scoring = require("scoring")
+local worms = require("worms")
+
+local M = {}
+
+M.max_spots = 12       -- Firing spots tried per search, spread over the reach by travel time.
+M.max_targets = 2      -- Enemies tried per firing spot, nearest first.
+M.spot_step = 12       -- Pixels between the spots asked of a reach.
+M.spots_per_frame = 1  -- Firing spots rated in one frame of planning.
+M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
+M.attack_share = 0.6   -- What a perfect hit is worth by itself; the rest of the score is the retreat spot's.
+M.fire_seconds = 3     -- Turn time kept for aiming and firing after the move to the firing spot.
+M.retreat_percent = 60 -- Share of the retreat time the retreat is planned with.
+M.settle_frames = 15   -- Frames the worm must stand still before it fires.
+M.use_tries = 25       -- Frames the weapon is tried for.
+M.trace = false        -- Log every frame of the shot.
+M.verbose = true       -- Log where each shot was last seen against where it was planned to go off.
+
+local watched -- The shot being followed: { weapon, planned = {x, y}, last = {x, y} }.
+
+wa.on.missile_frame(function(m)
+    if not watched or m.weapon ~= watched.weapon then return end
+    watched.last = { x = m.x, y = m.y }
+    if m.phase ~= "post" then return end
+    watched.frames = (watched.frames or 0) + 1
+    local model = watched.path and watched.path[watched.frames]
+    if model and not watched.parted and scoring.distance(model, m) > 3 then
+        watched.parted = true
+        wa.log(string.format("BRAIN shot check: frame %d: real %.1f,%.1f (speed %.2f,%.2f; a frame before %s), model %.1f,%.1f", watched.frames, m.x, m.y, m.vx, m.vy,
+            watched.before or "-", model.x, model.y))
+    end
+    -- The land around each of the first bounces, with the place a frame before (b) and after (a).
+    if M.trace and watched.was and (math.abs(m.vx - watched.was.vx) > 0.01 or math.abs(m.vy - watched.was.vy - 0.24) > 0.01) and (watched.shown or 0) < 4 and nav.ready() then
+        watched.shown = (watched.shown or 0) + 1
+        local b, cx, cy = watched.was, math.floor(m.x), math.floor(m.y)
+        wa.log(string.format("BRAIN land at frame %d: before %.1f,%.1f speed %.2f,%.2f; after %.1f,%.1f speed %.2f,%.2f; map centre %d,%d", watched.frames, b.x, b.y, b.vx, b.vy, m.x, m.y,
+            m.vx, m.vy, cx, cy))
+        for y = cy - 12, cy + 12 do
+            local row = {}
+            for x = cx - 20, cx + 20 do
+                local c = nav.solid(x, y) and "#" or "."
+                if x == math.floor(b.x) and y == math.floor(b.y) then c = "b" end
+                if x == cx and y == cy then c = "a" end
+                row[#row + 1] = c
+            end
+            wa.log("BRAIN land " .. table.concat(row))
+        end
+    end
+    watched.was = { x = m.x, y = m.y, vx = m.vx, vy = m.vy }
+    watched.before = string.format("%.1f,%.1f speed %.2f,%.2f", m.x, m.y, m.vx, m.vy)
+end)
+
+local function report()
+    if not watched then return end
+    if watched.last then
+        wa.log(string.format("BRAIN shot check: %s planned to go off at %d,%d, last seen at %d,%d (%d px off)", watched.weapon, watched.planned.x, watched.planned.y,
+            math.floor(watched.last.x), math.floor(watched.last.y), math.floor(scoring.distance(watched.planned, watched.last))))
+    end
+    watched = nil
+end
+
+local function point(p) return { x = math.floor(p.x), y = math.floor(p.y) } end
+
+-- Up to `count` of the spots, spread evenly over them in order of travel time.
+local function spread(spots, count)
+    table.sort(spots, function(a, b) return (a.frames or 0) < (b.frames or 0) end)
+    if #spots <= count then return spots end
+    local list = {}
+    for i = 0, count - 1 do list[#list + 1] = spots[1 + math.floor(i * (#spots - 1) / (count - 1))] end
+    return list
+end
+
+local function nearest(list, to, count)
+    local sorted = {}
+    for _, item in ipairs(list) do sorted[#sorted + 1] = item end
+    table.sort(sorted, function(a, b) return scoring.distance(a, to) < scoring.distance(b, to) end)
+    for i = #sorted, count + 1, -1 do sorted[i] = nil end
+    return sorted
+end
+
+local function near_any(list, to, within)
+    for _, item in ipairs(list) do
+        if scoring.distance(item, to) < within then return true end
+    end
+    return false
+end
+
+function M.action(config)
+    local A = { name = config.name, weapon = config.weapon }
+
+    function A.usable(turn)
+        if turn.worm:ammo(config.weapon) == 0 then return false, "no " .. config.weapon end
+        return true
+    end
+
+    -- The best shot from a position at any of the nearest enemies, with its hit quality; nil when none is worth it.
+    local function aim(from, turn)
+        local best
+        for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
+            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind() })
+            if shot then
+                local hit = 1 - shot.miss / config.hurts_within
+                local safe = scoring.distance(shot, from) >= config.keep_clear and not near_any(turn.allies, shot, config.keep_clear)
+                if safe and hit >= M.min_hit and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
+            end
+        end
+        return best
+    end
+    A.aim = aim
+
+    function A.evaluator(turn)
+        local E = { plan = nil, note = "" }
+        local retreat_seconds = math.max(ai.turn_status():retreat_time(false) or 3, 1) * M.retreat_percent / 100
+
+        local reach, queue, via, best
+        local at = 0
+
+        -- Rates one firing spot: the hit quality of its best shot plus the retreat spot's score.
+        local function try(spot)
+            local frames_left = (ai.turn_status():time_remaining() - M.fire_seconds) * 50
+            local found = (spot.frames or 0) <= frames_left and aim(spot, turn)
+            if not found then return end
+            local blast = found.shot
+            local retreat, retreat_score = scoring.best(nav.reach(point(spot), { seconds = retreat_seconds }).ground:spots(M.spot_step), turn.enemies,
+                function(s) return scoring.distance(s, blast) >= config.keep_clear end)
+            if not retreat then retreat, retreat_score = spot, scoring.spot(spot, turn.enemies) end
+            local score = M.attack_share * found.hit + (1 - M.attack_share) * retreat_score
+            if best and score <= best.score then return end
+            best = { via = via, spot = spot, shot = found.shot, target = found.target, target_at = point(found.target), hit = found.hit, retreat = retreat,
+                retreat_score = retreat_score, score = score }
+        end
+
+        -- Works for one frame and returns nil until it is done: the first call lists the ground spots, each later one rates spots_per_frame of them.
+        function E:evaluate()
+            local worm = turn.worm
+            if not queue then
+                report()
+                turn.allies = turn.allies or worms.allies(worm)
+                reach = nav.reach(worm)
+                local spots = reach.ground:spots(M.spot_step)
+                local here = nav.stand(worm)
+                if here then
+                    here.frames = 0
+                    spots[#spots + 1] = here
+                end
+                queue, via = spread(spots, M.max_spots), "ground"
+                return nil
+            end
+            if at < #queue then
+                for _ = 1, M.spots_per_frame do
+                    at = at + 1
+                    if queue[at] then try(queue[at]) end
+                end
+                return nil
+            end
+            -- Only a worm with no shot from the ground it can get to looks at flying; listing the air spots is a frame's work by itself.
+            if not best and via == "ground" and (turn.free_jetpack or worm:ammo("jet_pack") ~= 0) and reach:has_air() then
+                queue, via, at = spread(reach.air:spots(M.spot_step), M.max_spots), "air", 0
+                return nil
+            end
+            local plan = best
+            if not plan then
+                self.note = "no firing spot with a shot at an enemy"
+                return 0
+            end
+            plan.reach = reach
+            plan.stay = scoring.distance(plan.spot, worm) < 4
+            self.plan = plan
+            self.note = string.format("%s to %d,%d (%d frames), worm %d at %d,%d with aim %.3f power %.2f%s, going off %d px from it (hit %.2f), then to %d,%d (spot score %.2f)",
+                plan.stay and "stay" or plan.via == "air" and "fly" or "walk", plan.spot.x, plan.spot.y, plan.spot.frames or 0, plan.target.id, plan.target_at.x, plan.target_at.y,
+                plan.shot.aim, plan.shot.power, plan.shot.fuse and (" fuse " .. plan.shot.fuse) or "", math.floor(plan.shot.miss), plan.hit, plan.retreat.x, plan.retreat.y,
+                plan.retreat_score)
+            return plan.score
+        end
+
+        function E:build()
+            local plan = self.plan
+            local function failed(t, text)
+                t.result = text
+                return "finish"
+            end
+            -- Where the target is now; where it was planned for when it is gone.
+            local function target_now()
+                for _, worm in ipairs(wa.worms.all()) do
+                    if worm.id == plan.target.id then return point(worm) end
+                end
+                return plan.target_at
+            end
+            return {
+                initial = "go",
+                states = {
+                    -- Moving to the firing spot.
+                    go = {
+                        enter = function(t)
+                            if plan.stay then return end
+                            if plan.via == "air" then plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0 })
+                            else plan.move = plan.reach.ground:move_to(plan.spot) end
+                        end,
+                        update = function(t)
+                            if not plan.move or plan.move.status == "done" then return "fire" end
+                            if not plan.move.running then return failed(t, "move to the firing spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
+                        end,
+                    },
+                    -- Standing at the firing spot: the shot is worked out again from where the worm really is.
+                    fire = {
+                        enter = function(t) plan.still, plan.tries, plan.at = 0, 0, point(t.worm) end,
+                        update = function(t)
+                            local at = point(t.worm)
+                            plan.still = (at.x == plan.at.x and at.y == plan.at.y) and plan.still + 1 or 0
+                            plan.at = at
+                            if plan.still < M.settle_frames or not nav.ready() then return end
+                            if not plan.fired_shot then
+                                local found = aim(at, { enemies = { target_now() }, allies = worms.allies(t.worm) })
+                                if not found then return failed(t, string.format("no shot at worm %d from %d,%d, where the worm ended up", plan.target.id, at.x, at.y)) end
+                                plan.fired_shot = found.shot
+                            end
+                            local shot = plan.fired_shot
+                            local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse })
+                            if ok then
+                                t.ok = true
+                                if M.verbose then
+                                    watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y } }
+                                    watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
+                                end
+                                return "retreat"
+                            end
+                            plan.tries = plan.tries + 1
+                            if why ~= "busy" or plan.tries >= M.use_tries then return failed(t, config.weapon .. " refused (" .. tostring(why) .. ")") end
+                        end,
+                    },
+                    -- Fired: once the retreat time runs, walk to the best scoring spot it allows.
+                    retreat = {
+                        enter = function() plan.waited = 0 end,
+                        update = function(t)
+                            local shot = plan.fired_shot
+                            local fired = string.format("fired %s from %d,%d at worm %d (aim %.3f, power %.2f, to go off at %d,%d)", config.weapon, plan.at.x, plan.at.y, plan.target.id,
+                                shot.aim, shot.power, shot.x, shot.y)
+                            if plan.retreat_move then
+                                if plan.retreat_move.running then return end
+                                t.result = fired .. (plan.retreat_move.status == "done" and " and reached the retreat spot"
+                                    or " but the retreat " .. plan.retreat_move.status .. " (" .. tostring(plan.retreat_move.reason) .. ")")
+                                return "finish"
+                            end
+                            plan.waited = plan.waited + 1
+                            if not ai.turn_status():is_in_retreat_time() or not nav.ready() then
+                                if plan.waited > 100 then return failed(t, fired .. "; no retreat time followed") end
+                                return
+                            end
+                            local reach = nav.reach(t.worm, { seconds = ai.turn_status():time_remaining() * M.retreat_percent / 100 })
+                            local spot = scoring.best(reach.ground:spots(M.spot_step), worms.enemies(t.worm), function(s) return scoring.distance(s, shot) >= config.keep_clear end)
+                            if not spot or scoring.distance(spot, t.worm) < 4 then return failed(t, fired .. " and stayed") end
+                            plan.retreat_move = reach.ground:move_to(spot)
+                            t.note = string.format("%s, retreating to %d,%d, %d frames away, with %.1f s left", fired, spot.x, spot.y, spot.frames or 0, ai.turn_status():time_remaining())
+                        end,
+                    },
+                },
+            }
+        end
+
+        return E
+    end
+
+    return A
+end
+
+return M

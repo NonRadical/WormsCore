@@ -1,0 +1,12 @@
+id = "local.ai"
+version = "0.1.0"
+author = "local"
+api_version = 2
+entry = "init.lua"
+
+[requires]
+native = { wkAI = 3 }
+
+[weapons]
+register = []
+replace = []
