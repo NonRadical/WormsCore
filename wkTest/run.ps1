@@ -1,0 +1,73 @@
+# Launches the game straight into a test scenario (needs wkTest.dll installed: build.ps1 -Deploy).
+# Scenarios:
+#   cpu-vs-cpu  a quick game with both teams played by the computer; the game is left running
+#   flight      a worm flies its jet pack along a flight planned by wkNav.dll; waits for the outcome, prints it,
+#               closes the game and exits 0 on PASS, 1 otherwise. -To "x,y" names the landing (default: wkNav picks).
+#               -Runs n flies n matches in the one launch (a new quick game each time); exits 0 when all pass.
+#   ai          nobody plays: the worms are left to AI packs (wkAI.dll); the game is left running.
+#               -Ai name is passed on as wkai=name, which a pack reads with ai.arg("wkai").
+param(
+    [string]$Scenario = "cpu-vs-cpu",
+    [ValidateRange(1, 5)][int]$Level = 3,   # computer strength (cpu-vs-cpu)
+    [string]$Ai = "",                       # ai: the name handed to the scripts
+    [string]$To = "",                       # flight: landing position in world pixels
+    [ValidateRange(0, 8)][int]$Worms = 0,   # worms on each team, 0 keeps the quick game's own number
+    [int]$Runs = 1,                         # flight: matches to fly in this launch
+    [int]$Timeout = 240,                    # flight: seconds to wait for each outcome
+    [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
+    [switch]$Keep,                          # flight: leave the game running afterwards
+    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon"
+)
+
+$ErrorActionPreference = "Stop"
+if (Get-Process WA -ErrorAction SilentlyContinue) { throw "WA.exe is already running, close it first" }
+if (-not (Test-Path (Join-Path $GameDir "wkTest.dll"))) { throw "wkTest.dll is not installed: run build.ps1 -Deploy" }
+$log = Join-Path $GameDir "wkTest.log"
+$arguments = @("/nointro", "/wk", "/wkargs", "wktest=$Scenario", "wklevel=$Level")
+if ($To) { $arguments += "wkto=$To" }
+if ($Ai) { $arguments += "wkai=$Ai" }
+if ($Runs -gt 1) { $arguments += "wkruns=$Runs" }
+if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
+$options = "HKCU:\Software\Team17SoftwareLTD\WormsArmageddon\Options"
+$before = $null
+if ($NavDebug -ge 0) {
+    $before = (Get-ItemProperty $options -Name WkNavDebug -ErrorAction SilentlyContinue).WkNavDebug
+    Set-ItemProperty $options -Name WkNavDebug -Value $NavDebug -Type DWord
+}
+$process = Start-Process (Join-Path $GameDir "WA.exe") -WorkingDirectory $GameDir -PassThru -ArgumentList $arguments
+Write-Host "Started WA.exe (process $($process.Id)) with scenario $Scenario; log: $log"
+# wkNav reads its overlay mode once, at start: put the setting back as soon as the game is up.
+function Restore-NavDebug {
+    if ($NavDebug -lt 0) { return }
+    if ($null -eq $before) { Remove-ItemProperty $options -Name WkNavDebug -ErrorAction SilentlyContinue }
+    else { Set-ItemProperty $options -Name WkNavDebug -Value $before -Type DWord }
+}
+# The Steam build starts itself again through Steam, so the game is followed by name, not by this process.
+Start-Sleep -Seconds 10
+Restore-NavDebug
+if ($Scenario -ne "flight") { return }
+
+# Each outcome is printed as it arrives; the wait starts over with each one.
+$outcomes = @()
+$deadline = (Get-Date).AddSeconds($Timeout)
+while ((Get-Date) -lt $deadline -and (Get-Process WA -ErrorAction SilentlyContinue) -and $outcomes.Count -lt $Runs) {
+    Start-Sleep -Milliseconds 500
+    if (-not (Test-Path $log)) { continue }
+    $lines = @(Get-Content $log)
+    $seen = @($lines | Where-Object { $_ -like "RESULT *" })
+    for ($i = $outcomes.Count; $i -lt $seen.Count; $i++) {
+        Write-Host $seen[$i]
+        $deadline = (Get-Date).AddSeconds($Timeout)
+    }
+    $outcomes = $seen
+    # The module's own end marker, in case a result line went missing.
+    if ($lines -like "DONE: *") { break }
+}
+if ($outcomes.Count -lt $Runs) {
+    $why = if (Get-Process WA -ErrorAction SilentlyContinue) { "no outcome within $Timeout s" } else { "the game closed" }
+    Write-Host "RESULT FAIL: $why (run $($outcomes.Count + 1) of $Runs)"
+}
+if (-not $Keep) { Get-Process WA -ErrorAction SilentlyContinue | Stop-Process -Force }
+$passed = @($outcomes | Where-Object { $_ -like "RESULT PASS*" }).Count
+if ($Runs -gt 1) { Write-Host "$passed of $Runs passed" }
+if ($passed -eq $Runs) { exit 0 } else { exit 1 }
