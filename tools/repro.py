@@ -4,7 +4,7 @@
 #       --at x,y[,r] shows only the land within r pixels (default 80) of that point, at 6x
 #   repro.py grid <n>                    the path of the record's land file, as navtest reads it
 #   repro.py clear                       deletes the records and land files
-# In the picture land is brown, water blue, hazard zones dark red; each position is a coloured cross, named in the legend that is printed.
+# In the picture land is brown, water blue, hazard zones dark red; stamped obstacles are outlined (oil drum red, worm light blue); each position is a coloured cross, named in the legend that is printed.
 import json, os, struct, sys, zlib
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import config
@@ -77,6 +77,16 @@ def show(row, at, out):
         for sy in range(scale): rgb[((y - y0) * scale + sy) * w * 3:((y - y0) * scale + sy + 1) * w * 3] = line
     def dot(px, py, colour):
         if 0 <= px < w and 0 <= py < h: rgb[(py * w + px) * 3:(py * w + px) * 3 + 3] = bytes(colour)
+    # Stamped obstacles get an outline: red for an oil drum, light blue for a worm, grey for anything else.
+    for kind, ox, oy, worm, left, top, right, bottom in row.get("obstacles", []):
+        colour = (255, 60, 60) if kind == 30 else (120, 200, 255) if kind == 18 else (150, 150, 150)
+        for px in range((left - x0) * scale, (right + 1 - x0) * scale):
+            dot(px, (top - y0) * scale, colour)
+            dot(px, (bottom + 1 - y0) * scale - 1, colour)
+        for py in range((top - y0) * scale, (bottom + 1 - y0) * scale):
+            dot((left - x0) * scale, py, colour)
+            dot((right + 1 - x0) * scale - 1, py, colour)
+        if x0 <= ox < x1 and y0 <= oy < y1: print("obstacle: %s at %d,%d%s" % ("oil drum" if kind == 30 else "worm" if kind == 18 else "kind %d" % kind, ox, oy, " (worm %d)" % worm if worm else ""))
     # Positions that are the same point share one cross.
     seen = {}
     for name, x, y in found: seen.setdefault((x, y), []).append(name)

@@ -16,7 +16,7 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 
 - The rules mirror the stock computer player's own search. The worm's collision mask, gravity and jump speeds are read from the game.
 - The data is rebuilt on a worker thread whenever the land or an obstacle changes. The air mesh recuts only the 64 px tiles a change can affect.
-- Other worms and oil drums are obstacles, except the worm whose turn it is. Crates are ignored, since worms walk into them.
+- Other worms and oil drums are obstacles, except the worm whose turn it is. Crates are ignored, since worms walk into them. Each obstacle is kept with its kind, position, worm id and box (`FWkNavObstacle`), and handed out with the data.
 - Mines and flames are hazard zones: no link, jump or flight goes through one. A mine's zone is its whole trigger range.
 - Ground near the water or in a hazard zone forms "wet" platforms: a worm can leave them, but nothing ends on them.
 - Every move has a duration in frames, so a query can be limited by time. The default limit is the scheme's turn time.

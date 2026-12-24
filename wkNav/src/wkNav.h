@@ -37,6 +37,18 @@ struct FWkNavFlight {
 //Call on the game's thread, in a match.
 WKNAV_API int __cdecl wkNav_PlanFlight(int X, int Y, int ToX, int ToY, int* Points, int Capacity, FWkNavFlight* Out);
 
+//Something stamped into the data's land: another worm, or an object a worm collides with.
+const int WkNavKindWorm = 0x12, WkNavKindOilDrum = 30;
+struct FWkNavObstacle {
+    //WA's kind of entity: WkNavKindWorm, WkNavKindOilDrum, or another number.
+    int Kind;
+    int X, Y;
+    //Team * 16 + index for a worm, 0 for anything else.
+    int WormId;
+    //The box its collision mask covers, in world pixels.
+    int Left, Top, Right, Bottom;
+};
+
 //The navigation data itself, for a module that compiles nav.h, air.h and sight.h into its own code.
 //Map points at a const Nav::FMap and Air at a const Nav::FAirMesh; both stay valid and unchanged until the handle is released.
 //MapSize and AirSize are the sizes of those types as wkNav was built, to compare with your own before reading.
@@ -49,6 +61,9 @@ struct FWkNavData {
     int JetFuel, JetSpeed;
     //1 when the data matches the land as it is now.
     int bFresh;
+    //What was stamped into the land, valid as long as the handle.
+    const FWkNavObstacle* Obstacles;
+    int ObstacleCount;
 };
 //Asks for the data to be kept built, like wkNav_Request, and hands out what there is.
 //Returns 0 when nothing is built yet; otherwise release the handle when done with it.

@@ -3,12 +3,14 @@
 #include "internal.h"
 #include <string>
 
+#include "../../wkNav/src/wkNav.h"
+
 namespace Nav {
 struct FMap;
 }
 
-//Calls Use with the navigation map as it is now; false when there is none.
-bool UseMap(void (*Use)(const Nav::FMap& Map, void* User), void* User);
+//Calls Use with the navigation map as it is now and what is stamped into its land; false when there is none.
+bool UseMap(void (*Use)(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, int Count, void* User), void* User);
 
 //True when records are kept: in a wkTest launch, or with the setting "ai": { "repro": 1 }.
 bool ReproOn();

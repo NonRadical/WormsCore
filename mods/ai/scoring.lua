@@ -5,6 +5,8 @@ local M = {}
 M.far_enough = 250     -- Pixels from the nearest enemy past which more distance adds nothing.
 M.distance_share = 0.25 -- What being far_enough from every enemy is worth; the rest, the larger part, is for a spot no enemy has a straight line to.
 M.blast_radius = 110   -- Pixels from a dynamite that count as in its blast.
+M.drum_risk = 60       -- Pixels from an oil drum within which a spot is risky: one hit on the drum burns whoever stands there.
+M.drum_penalty = 0.5   -- Share of its score a spot right beside a drum loses; less the further off, nothing at drum_risk.
 
 function M.clamp(value)
     return math.max(0, math.min(1, value))
@@ -16,13 +18,20 @@ local function distance(a, b)
 end
 M.distance = distance
 
+-- How much an oil drum threatens a spot: 1 right beside one, 0 at drum_risk pixels or with none about.
+function M.drum_danger(spot)
+    local drum, away = nav.obstacle_near(spot, "oil_drum", M.drum_risk)
+    return drum and 1 - away / M.drum_risk or 0
+end
+
 function M.spot(spot, enemies)
     local nearest, seen = M.far_enough, false
     for _, enemy in ipairs(enemies) do
         nearest = math.min(nearest, distance(spot, enemy))
         seen = seen or nav.sees(enemy, spot)
     end
-    return nearest / M.far_enough * M.distance_share + (seen and 0 or 1 - M.distance_share)
+    local score = nearest / M.far_enough * M.distance_share + (seen and 0 or 1 - M.distance_share)
+    return score * (1 - M.drum_penalty * M.drum_danger(spot))
 end
 
 -- The best spot of a list, with its score; `allow(spot)` (optional) leaves spots out.

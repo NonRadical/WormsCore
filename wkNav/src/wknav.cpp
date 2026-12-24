@@ -38,7 +38,7 @@ const DWORD LandscapeGrid = 0x914;
 const DWORD GridBits = 0x8, GridBpp = 0xC, GridStride = 0x10, GridW = 0x14, GridH = 0x18;
 const DWORD CollisionGravity = 0x22C, CollisionLayers = 0x28, LayerSize = 0x10, LayerCount = 0x8, LayerItems = 0xC;
 const DWORD EntityMask = 0x34; //Bit per collision layer the entity is stopped by.
-const DWORD EntityKind = 0x20, EntityX = 0x84, EntityY = 0x88, EntityShape = 0xDC, WormTurn = 0x104, WormTeam = 0xFC;
+const DWORD EntityKind = 0x20, EntityX = 0x84, EntityY = 0x88, EntityShape = 0xDC, WormTurn = 0x104, WormTeam = 0xFC, WormIndex = 0x100;
 const DWORD ShapeMasked = 0x4, ShapeW = 0xC, ShapeH = 0x10, ShapeCx = 0x14, ShapeCy = 0x18, ShapeGrids = 0x1C;
 const int LayerLand = 1, LayerWorms = 2, KindWorm = 0x12, WormShapeIndex = 3;
 const int Layers = 32, MaxObstacles = 256, MaxHazards = 320, MaxEyes = 64;
@@ -118,6 +118,7 @@ int Mul16(int A, int B) {
 struct FObstacle {
     BYTE* Shape;
     int X, Y;
+    int Kind, WormId;
     bool operator==(const FObstacle& O) const { return Shape == O.Shape && X == O.X && Y == O.Y; }
 };
 
@@ -222,7 +223,8 @@ bool ReadView(FView* Out) {
                 }
                 BYTE* Mask = Field<BYTE*>(Object, EntityShape);
                 if (!Mask || Field<DWORD>(Mask, 0) != ShapeVtable + Delta) continue;
-                V.Obstacles[V.ObstacleCount++] = {Mask, static_cast<int>(Field<long>(Object, EntityX) >> 16), static_cast<int>(Field<long>(Object, EntityY) >> 16)};
+                V.Obstacles[V.ObstacleCount++] = {Mask, static_cast<int>(Field<long>(Object, EntityX) >> 16), static_cast<int>(Field<long>(Object, EntityY) >> 16), Kind,
+                                                  Kind == KindWorm ? Field<int>(Object, WormTeam) * 16 + Field<int>(Object, WormIndex) : 0};
             }
         }
         //Flames: every live one in the entity tree.
@@ -360,6 +362,21 @@ bool ReadJump(int Angle, int* Vx, int* Vy) {
     }
 }
 
+//An obstacle as other modules get it; the box is the whole of its mask, empty when the shape cannot be read.
+FWkNavObstacle Describe(const FObstacle& O) {
+    FWkNavObstacle Out = {O.Kind, O.X, O.Y, O.WormId, O.X, O.Y, O.X, O.Y};
+    __try {
+        int W = Field<int>(O.Shape, ShapeW), H = Field<int>(O.Shape, ShapeH), Cx = Field<int>(O.Shape, ShapeCx), Cy = Field<int>(O.Shape, ShapeCy);
+        if (W < 1 || H < 1 || W > 256 || H > 256) return Out;
+        Out.Left = O.X - Cx;
+        Out.Top = O.Y - Cy;
+        Out.Right = Out.Left + W - 1;
+        Out.Bottom = Out.Top + H - 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return Out;
+}
+
 //Building.
 
 //One finished build: the data, the land bits it came from and the overlay's picture of it.
@@ -367,6 +384,7 @@ struct FBuilt {
     BYTE* World = nullptr;
     std::vector<BYTE> Land;           //The land's own bits, to tell when it changes.
     std::vector<FObstacle> Obstacles; //What was stamped on top.
+    std::vector<FWkNavObstacle> Stamped; //The same for other modules: kind, place and box.
     std::vector<BYTE> Bits;           //Both together: what the data is built from.
     int Stride = 0, W = 0, H = 0, Bpp = 1;
     Nav::FBody Body;
@@ -457,7 +475,10 @@ void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
     if (!CopyBits(V, Job->Land.data())) return;
     Job->Bits = Job->Land;
     Job->Obstacles.assign(V.Obstacles, V.Obstacles + V.ObstacleCount);
-    for (const FObstacle& O : Job->Obstacles) Stamp(O, Job->Bits.data(), V.Stride, V.W, V.H, V.Bpp);
+    for (const FObstacle& O : Job->Obstacles) {
+        Stamp(O, Job->Bits.data(), V.Stride, V.W, V.H, V.Bpp);
+        Job->Stamped.push_back(Describe(O));
+    }
     Nav::FBodyRow Rows[32];
     int Count = ReadBodyRows(V, Rows, 32);
     if (Count > 0) Job->Body.Rows.assign(Rows, Rows + Count);
@@ -1234,6 +1255,8 @@ WKNAV_API int __cdecl wkNav_Acquire(FWkNavData* Out) {
     Out->JetFuel = LastJet.Fuel;
     Out->JetSpeed = LastJet.MaxSpeed;
     Out->bFresh = bDataFresh ? 1 : 0;
+    Out->Obstacles = Current->Stamped.data();
+    Out->ObstacleCount = static_cast<int>(Current->Stamped.size());
     return 1;
 }
 

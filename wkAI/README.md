@@ -102,6 +102,8 @@ Facts about a place:
 | `nav.stand(pos)` | The standing position at or just under a point, or nil. |
 | `nav.spot(pos)` | `{x, y, platform, area, wet, hazard, closed, headroom, open_sky}`, or nil. |
 | `nav.over_safe_drop(move)` | The move's `over`, or 0. |
+| `nav.obstacles(kind)` | What is stamped into the land of the data, a list of `{kind, x, y, left, top, right, bottom, id}`: `kind` is `"worm"`, `"oil_drum"` or `"other"`, the four sides are the box of its collision mask, `id` is there for a worm. Pass `"worm"` or `"oil_drum"` to get only those. The worm whose turn it is is not an obstacle. |
+| `nav.obstacle_near(pos, kind, within)` | The nearest obstacle (of that kind, when given) and its distance in pixels to the box, 0 inside it; nil when there is none, or none within `within`. |
 
 ## Moves
 
@@ -244,7 +246,7 @@ Planning:
 - `jetpack_attack`: for the nearest enemies, a reach through a drop point above each and the best retreat spot outside the blast, then one move with `hold_at_drop`: the worm hovers over the target until it has no sideways speed (dynamite keeps the worm's speed when let go), drops, and flies on. Its evaluation is half for the attack and half the retreat spot's score.
 - `bazooka` and `grenade` (both made by `shooter.lua`): a firing spot with a shot at one of the nearest enemies, looked for among the spots the worm can walk and jump to and, only when none of those gives a shot, among the spots it can fly to; then go there, work the shot out again from where the worm stands, fire, and once the retreat time runs walk to the best scoring spot it allows. The evaluation is 0.6 for how near the target the shot goes off plus 0.4 times the retreat spot's score.
 - `jetpack`: flies to the best scoring spot. Its evaluation is how much better that spot is than where the worm stands, and 0 under a margin.
-- `scoring.lua` rates a spot from 0 to 1: a quarter for distance from the nearest enemy up to a cap, three quarters for a spot no enemy has a straight line to. It is a starting point, meant to be replaced.
+- `scoring.lua` rates a spot from 0 to 1: a quarter for distance from the nearest enemy up to a cap, three quarters for a spot no enemy has a straight line to. A spot within 60 px of an oil drum then loses up to half its score, the nearer the more (`scoring.drum_danger`, from `nav.obstacle_near`). It is a starting point, meant to be replaced.
 - Log lines start with `BRAIN`: each evaluation as `preference x evaluation = score`, what was not evaluated, each change of state, and one `BRAIN turn N PASS|FAIL|IDLE` line per turn.
 
 ## Visibility
@@ -288,7 +290,7 @@ local seen = nav.visible(target, eyes, { step = 4, by = false })
 
 When something goes wrong in a match, the module keeps what is needed to look at it afterwards: the land and the positions involved. Records are on in a wkTest launch, or with `"ai": { "repro": 1 }` in `User\settings.json`.
 
-- Each record is one line of `wkAI\repro\repro.jsonl` beside `WA.exe`: the run of the game, a number, the frame, a kind, the land file, the map's size, water level and hazard zones, and the data as JSON.
+- Each record is one line of `wkAI\repro\repro.jsonl` beside `WA.exe`: the run of the game, a number, the frame, a kind, the land file, the map's size, water level, hazard zones and stamped obstacles (`[kind, x, y, worm id, left, top, right, bottom]`, kind 18 a worm and 30 an oil drum), and the data as JSON.
 - The land is the navigation data's own, with the other worms and oil drums stamped in, saved once per distinct land as `land-<hash>.grid`: five integers (width, height, stride, bits per pixel = 1, water level) and the rows, the layout wkNav's `navtest` reads.
 - The module records failed moves (`move_failed`) and moves that had to plan again (`move_replan`) by itself, with the worm's place, the reason, the step and the whole plan.
 - A pack adds its own with `ai.repro(kind, data)`: `data` is a table, written as JSON, in which a worm becomes its position and id. The pack `mods/ai` records failed turns (`brain_fail`), turns that found nothing to do for a reason worth a look (`brain_idle`) and shots that went off far from their plan (`shot_off`).

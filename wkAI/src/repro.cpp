@@ -40,7 +40,7 @@ struct FLand {
 };
 
 //Saves the map's land bits under a name made from their hash and notes the map's facts.
-void SaveLand(const Nav::FMap& Map, void* User) {
+void SaveLand(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, int Count, void* User) {
     FLand& Land = *static_cast<FLand*>(User);
     int Stride = (Map.W + 7) / 8;
     std::vector<uint8_t> Bits(static_cast<size_t>(Stride) * Map.H);
@@ -72,6 +72,13 @@ void SaveLand(const Nav::FMap& Map, void* User) {
         sprintf_s(Text, "%s[%d,%d,%d,%d,%d]", bFirst ? "" : ",", H.X, H.Y, H.Rx, H.Ry, H.bDiamond ? 1 : 0);
         Land.Facts += Text;
         bFirst = false;
+    }
+    //Obstacles: kind (18 a worm, 30 an oil drum), position, worm id, box.
+    Land.Facts += "],\"obstacles\":[";
+    for (int I = 0; I < Count; ++I) {
+        const FWkNavObstacle& O = Obstacles[I];
+        sprintf_s(Text, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", I ? "," : "", O.Kind, O.X, O.Y, O.WormId, O.Left, O.Top, O.Right, O.Bottom);
+        Land.Facts += Text;
     }
     Land.Facts += "]";
 }
@@ -173,7 +180,7 @@ bool ReproOn() {
 void Repro(const char* Kind, const std::string& Data) {
     if (!ReproOn() || Records >= MaxRecords || !Prepare()) return;
     FLand Land;
-    if (!UseMap(SaveLand, &Land)) Land.Facts = "\"hazards\":[]";
+    if (!UseMap(SaveLand, &Land)) Land.Facts = "\"hazards\":[],\"obstacles\":[]";
     char Path[MAX_PATH];
     sprintf_s(Path, "%s\\repro.jsonl", Folder);
     FILE* File = nullptr;

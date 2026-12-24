@@ -115,6 +115,24 @@ end
 
 local checked = false
 
+-- The obstacles stamped into the data must be the game's own: every other worm, and every oil drum.
+local function check_obstacles(worm)
+    local worms_seen, drums_seen = nav.obstacles("worm"), nav.obstacles("oil_drum")
+    local others = 0
+    for _, other in ipairs(wa.worms.all()) do
+        if other.id ~= worm.id then others = others + 1 end
+    end
+    check(#worms_seen == others, string.format("%d worms among the obstacles, %d other worms in the game", #worms_seen, others))
+    check(#drums_seen == #wa.oil.all(), string.format("%d oil drums among the obstacles, %d in the game", #drums_seen, #wa.oil.all()))
+    for _, drum in ipairs(wa.oil.all()) do
+        local near, away = nav.obstacle_near(drum, "oil_drum")
+        check(near and away == 0, string.format("no oil drum obstacle at the drum at %d,%d", math.floor(drum.x), math.floor(drum.y)))
+    end
+    local near, away = nav.obstacle_near(worm, "oil_drum")
+    wa.log(string.format("SELFTEST obstacles: %d worms, %d oil drums, %d in all; the nearest drum to worm %d is %s", #worms_seen, #drums_seen, #nav.obstacles(), worm.id,
+        near and string.format("%d px away at %d,%d", math.floor(away), near.x, near.y) or "none"))
+end
+
 function M.on_turn(worm)
     checked = false
 end
@@ -124,6 +142,7 @@ function M.on_frame(worm)
     if checked or not nav.ready() then return end
     checked = true
     M.run(worm)
+    check_obstacles(worm)
 end
 
 return M

@@ -52,6 +52,8 @@ struct FSnapshot {
     const Nav::FMap* Map = nullptr;
     const Nav::FAirMesh* Air = nullptr;
     Nav::FJetpack Jet;
+    const FWkNavObstacle* Obstacles = nullptr; //What is stamped into the map's land.
+    int ObstacleCount = 0;
     int Users = 0;
 };
 
@@ -71,6 +73,8 @@ FSnapshot* TrySnapshot(const char** Why) {
     Snap->Handle = Data.Handle;
     Snap->Map = static_cast<const Nav::FMap*>(Data.Map);
     Snap->Air = static_cast<const Nav::FAirMesh*>(Data.Air);
+    Snap->Obstacles = Data.Obstacles;
+    Snap->ObstacleCount = Data.ObstacleCount;
     Snap->Jet.Fuel = Data.JetFuel;
     if (Data.JetSpeed > 0) {
         Snap->Jet.MaxSpeed = Data.JetSpeed;
@@ -1020,6 +1024,74 @@ int NavSolid(lua_State* L) {
     return 1;
 }
 
+const char* ObstacleKind(int Kind) {
+    return Kind == WkNavKindWorm ? "worm" : Kind == WkNavKindOilDrum ? "oil_drum" : "other";
+}
+
+//Reads the optional kind name at Index: 0 for any kind.
+int WantedKind(lua_State* L, int Index) {
+    if (lua_isnoneornil(L, Index)) return 0;
+    const char* const Names[] = {"worm", "oil_drum", nullptr};
+    return luaL_checkoption(L, Index, nullptr, Names) == 0 ? WkNavKindWorm : WkNavKindOilDrum;
+}
+
+void PushObstacle(lua_State* L, const FWkNavObstacle& O) {
+    lua_createtable(L, 0, 8);
+    lua_pushstring(L, ObstacleKind(O.Kind));
+    lua_setfield(L, -2, "kind");
+    const char* const Names[] = {"x", "y", "left", "top", "right", "bottom"};
+    const int Values[] = {O.X, O.Y, O.Left, O.Top, O.Right, O.Bottom};
+    for (int I = 0; I < 6; ++I) {
+        lua_pushinteger(L, Values[I]);
+        lua_setfield(L, -2, Names[I]);
+    }
+    if (O.WormId) {
+        lua_pushinteger(L, O.WormId);
+        lua_setfield(L, -2, "id");
+    }
+}
+
+//nav.obstacles(kind): what is stamped into the land of the data, each {kind=, x=, y=, left=, top=, right=, bottom=, id= for a worm}; kind "worm" or "oil_drum" keeps only those.
+int NavObstacles(lua_State* L) {
+    int Kind = WantedKind(L, 1);
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    lua_newtable(L);
+    int Count = 0;
+    for (int I = 0; I < Snapshot->ObstacleCount; ++I) {
+        if (Kind && Snapshot->Obstacles[I].Kind != Kind) continue;
+        PushObstacle(L, Snapshot->Obstacles[I]);
+        lua_rawseti(L, -2, ++Count);
+    }
+    return 1;
+}
+
+//nav.obstacle_near(pos, kind, within): the nearest obstacle of that kind and its distance in pixels, measured to its box; nil when there is none, or none within `within`.
+int NavObstacleNear(lua_State* L) {
+    int X = 0, Y = 0;
+    luaL_argcheck(L, ToPosition(L, 1, &X, &Y), 1, "a worm or a position {x=, y=} is expected");
+    int Kind = WantedKind(L, 2);
+    double Within = luaL_optnumber(L, 3, -1);
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const FWkNavObstacle* Best = nullptr;
+    double Nearest = 0;
+    for (int I = 0; I < Snapshot->ObstacleCount; ++I) {
+        const FWkNavObstacle& O = Snapshot->Obstacles[I];
+        if (Kind && O.Kind != Kind) continue;
+        double Dx = X < O.Left ? O.Left - X : X > O.Right ? X - O.Right : 0, Dy = Y < O.Top ? O.Top - Y : Y > O.Bottom ? Y - O.Bottom : 0;
+        double Distance = sqrt(Dx * Dx + Dy * Dy);
+        if (!Best || Distance < Nearest) Best = &O, Nearest = Distance;
+    }
+    if (!Best || (Within >= 0 && Nearest > Within)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    PushObstacle(L, *Best);
+    lua_pushnumber(L, Nearest);
+    return 2;
+}
+
 //ai.shot_path(from, {weapon=, aim=, power=, facing=, wind=}): the solver's own flight of a shot, a list of {x=, y=} per frame, for checking it against the game.
 int AiShotPath(lua_State* L) {
     int X = 0, Y = 0;
@@ -1086,17 +1158,18 @@ void OpenNav(lua_State* L) {
     lua_pop(L, 1);
 
     const luaL_Reg Functions[] = {{"ready", NavReady}, {"reach", NavReach}, {"stand", NavStand}, {"spot", NavSpot}, {"over_safe_drop", NavOverSafeDrop},
-                                  {"sees", NavSees}, {"visible", NavVisible}, {"solid", NavSolid}, {nullptr, nullptr}};
+                                  {"sees", NavSees}, {"visible", NavVisible}, {"solid", NavSolid}, {"obstacles", NavObstacles},
+                                  {"obstacle_near", NavObstacleNear}, {nullptr, nullptr}};
     luaL_newlib(L, Functions);
     lua_setglobal(L, "nav");
 }
 
-bool UseMap(void (*Use)(const Nav::FMap& Map, void* User), void* User) {
+bool UseMap(void (*Use)(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, int Count, void* User), void* User) {
     const char* Why = "";
     FSnapshot* Snap = TrySnapshot(&Why);
     if (!Snap) return false;
     ++Snap->Users;
-    Use(*Snap->Map, User);
+    Use(*Snap->Map, Snap->Obstacles, Snap->ObstacleCount, User);
     Drop(Snap);
     return true;
 }
