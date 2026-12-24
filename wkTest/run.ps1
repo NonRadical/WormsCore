@@ -16,7 +16,7 @@ param(
     [int]$Timeout = 240,                    # flight: seconds to wait for each outcome
     [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
     [switch]$Keep,                          # flight: leave the game running afterwards
-    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon"
+    [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1")
 )
 
 $ErrorActionPreference = "Stop"

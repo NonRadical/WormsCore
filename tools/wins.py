@@ -1,7 +1,7 @@
 # wins.py: lists the game's top-level windows and their child controls (id, class, rectangle, text).
-import ctypes, sys
+import os, ctypes, sys
 from ctypes import wintypes
-sys.path.insert(0, "H:/Worms/tools")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mem
 u = ctypes.WinDLL("user32")
 PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

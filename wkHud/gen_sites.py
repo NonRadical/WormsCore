@@ -1,9 +1,10 @@
 # Turns src/sites.txt (address kind name [stack bytes] [fix=mode]) into src/sites.inc and MAP.md, checking each site against WA.exe.
 import os, struct, sys
 here = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(here, "..", "tools", "pylib"))
-import capstone, pefile
-exe = sys.argv[1] if len(sys.argv) > 1 else "F:/Steam/steamapps/common/Worms Armageddon/WA.exe"
+tools = os.path.join(here, "..", "tools")
+sys.path.insert(0, os.path.join(tools, "pylib")); sys.path.append(tools)
+import capstone, config, pefile
+exe = sys.argv[1] if len(sys.argv) > 1 else config.WA_EXE
 pe = pefile.PE(exe, fast_load=True)
 d = pe.get_memory_mapped_image(); base = 0x400000
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)

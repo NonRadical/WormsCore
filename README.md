@@ -22,7 +22,7 @@ Each module has a `README.md` of its own. `StyleGuide.md` is the code style.
 
 ## Building
 
-Needs Visual Studio (C++, x86), Rust with the `i686-pc-windows-msvc` target, and PowerShell. Every script takes `-GameDir` for the game folder.
+Needs Visual Studio (C++, x86), Rust with the `i686-pc-windows-msvc` target, and PowerShell. The scripts read the game folder from `config.json`: copy `config.example.json` to that name and set `game_dir` (`-GameDir` on a script overrides it).
 
 1. Clone the engine into `WormForge-engine/` and apply the native bridge (made against commit `adb607b`):
    ```

@@ -1,8 +1,9 @@
 # xr.py <va>...: for each address, the enclosing function start and the call sites that reach that function.
 import sys, os, struct
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylib"))
-import pefile
-pe = pefile.PE(os.environ.get("WA_EXE", "F:/Steam/steamapps/common/Worms Armageddon/WA.exe"), fast_load=True)
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, "pylib")); sys.path.append(here)
+import config, pefile
+pe = pefile.PE(config.WA_EXE, fast_load=True)
 d = pe.get_memory_mapped_image(); base = 0x400000
 text = next(s for s in pe.sections if s.Name.startswith(b".text"))
 t0 = text.VirtualAddress; t1 = t0 + text.Misc_VirtualSize

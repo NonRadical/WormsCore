@@ -1,6 +1,6 @@
 # Builds wkTest.dll (32-bit) and optionally copies it next to WA.exe.
 param(
-    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon",
+    [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1"),
     [switch]$Deploy
 )
 

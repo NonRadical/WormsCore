@@ -1,6 +1,6 @@
 # Dumps the collision manager's objects and their shapes from the running match.
-import sys, struct
-sys.path.insert(0, "H:/Worms/tools")
+import os, sys, struct
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import mem
 D = mem.DELTA
 s, r, w, d = mem.objects()

@@ -1,5 +1,5 @@
 # Saves a screenshot of the first visible top-level window of WA.exe with the given class name.
-param([string]$Class = "wkMenuScaleWindow", [string]$Out = "H:\Worms\tools\out\shot.png", [int]$MaxWidth = 0)
+param([string]$Class = "wkMenuScaleWindow", [string]$Out = "$PSScriptRoot\out\shot.png", [int]$MaxWidth = 0)
 
 Add-Type -AssemblyName System.Drawing
 Add-Type @"

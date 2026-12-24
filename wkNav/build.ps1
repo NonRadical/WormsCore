@@ -1,6 +1,6 @@
 # Builds wkNav.dll (32-bit) and optionally copies it next to WA.exe.
 param(
-    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon",
+    [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1"),
     [switch]$Deploy,
     [switch]$Test   # also build test\navtest.exe (offline check on a grid saved by navigation\dumpgrid.py)
 )

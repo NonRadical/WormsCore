@@ -1,6 +1,6 @@
 # dumpgrid.py <out file>: saves the running match's land collision grid for wkNav\test\navtest (read-only).
-import struct, sys
-sys.path.insert(0, "H:/Worms/tools")
+import os, struct, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import mem
 s, r, w, d = mem.objects()
 if not w: sys.exit("no match is running")

@@ -1,7 +1,7 @@
 # Builds wkAI.dll (32-bit) and optionally copies it next to WA.exe.
 # It needs the WormForge build of wkLua.dll that exports the Lua C API (the native bridge): build that first.
 param(
-    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon",
+    [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1"),
     [string]$WkLua = "",      # the wkLua.dll to link against; default: the engine's release build beside this folder
     [switch]$Deploy
 )

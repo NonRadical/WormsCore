@@ -1,6 +1,6 @@
 # Installs wkLua.dll and the packs in .\mods into the Worms Armageddon folder.
 param(
-    [string]$GameDir = "F:\Steam\steamapps\common\Worms Armageddon",
+    [string]$GameDir = (& "$PSScriptRoot\tools\gamedir.ps1"),
     [switch]$Build,
     [switch]$PacksOnly
 )

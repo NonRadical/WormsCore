@@ -1,8 +1,9 @@
 # find_id.py <NAME>...: string-table index of a WA text id and the code sites that push that index.
-import sys, struct
-sys.path.insert(0, "H:/Worms/tools/pylib")
-import pefile
-pe = pefile.PE("F:/Steam/steamapps/common/Worms Armageddon/WA.exe", fast_load=True)
+import os, sys, struct
+tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+sys.path.insert(0, os.path.join(tools, "pylib")); sys.path.append(tools)
+import config, pefile
+pe = pefile.PE(config.WA_EXE, fast_load=True)
 d = pe.get_memory_mapped_image(); base = 0x400000
 text = next(s for s in pe.sections if s.Name.startswith(b".text"))
 t0, t1 = text.VirtualAddress, text.VirtualAddress + text.Misc_VirtualSize

@@ -1,9 +1,10 @@
 # Disassemble WA.exe: dis.py <va> [count] | dis.py xref <va> | dis.py imm <value>
 import sys, os, struct
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylib"))
-import capstone, pefile
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, "pylib")); sys.path.append(here)
+import capstone, config, pefile
 
-EXE = os.environ.get("WA_EXE", "F:/Steam/steamapps/common/Worms Armageddon/WA.exe")
+EXE = config.WA_EXE
 pe = pefile.PE(EXE, fast_load=True)
 base = pe.OPTIONAL_HEADER.ImageBase
 data = pe.get_memory_mapped_image()

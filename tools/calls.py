@@ -1,8 +1,9 @@
 # calls.py <from> <to>: direct calls made in an address range of WA.exe, with each target's stack clean-up.
 import sys, os, struct
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pylib"))
-import pefile, capstone
-pe = pefile.PE(os.environ.get("WA_EXE", "F:/Steam/steamapps/common/Worms Armageddon/WA.exe"), fast_load=True)
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, "pylib")); sys.path.append(here)
+import config, pefile, capstone
+pe = pefile.PE(config.WA_EXE, fast_load=True)
 d = pe.get_memory_mapped_image(); base = 0x400000
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
 def rets(va):
