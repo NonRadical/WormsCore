@@ -221,19 +221,21 @@ function M.action(config)
                                 plan.fired_shot = found.shot
                             end
                             local shot = plan.fired_shot
-                            local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse })
+                            local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse, charge = true })
                             if ok then
                                 t.ok = true
                                 if M.verbose then
                                     watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y } }
                                     watched.path = ai.shot_path(at, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                 end
-                                return "watch"
+                                return "charge"
                             end
                             plan.tries = plan.tries + 1
                             if why ~= "busy" or plan.tries >= M.use_tries then return failed(t, config.weapon .. " refused (" .. tostring(why) .. ")") end
                         end,
                     },
+                    -- The fire key is held while the power bar fills; the pause starts once the shot has left.
+                    charge = { update = function() if not ai.is_using() then return "watch" end end },
                     watch = pause.state(pause.after_action, "retreat"),
                     -- Fired: once the retreat time runs, walk to the best scoring spot it allows.
                     retreat = {

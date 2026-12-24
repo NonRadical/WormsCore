@@ -12,10 +12,10 @@ local worms = require("worms")
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack") }
+M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
-M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4 }
+M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3 }
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
 M.verbose = true     -- Also log every change of state.
@@ -74,6 +74,8 @@ local base = {
     -- Waits for the worm to come to rest and for nav data that matches the land, then a moment more, as a person looks before acting.
     await_ready = {
         parent = "turn",
+        -- Entered again after a walk that only brought the worm nearer: the rest of the turn is planned from there.
+        enter = function(t) t.waited, t.think_until = 0, nil end,
         update = function(t)
             t.waited = t.waited + 1
             if not t.think_until then
@@ -104,7 +106,8 @@ local base = {
             end
             local best = t.best
             if not best then
-                t.result = "nothing to do"
+                t.ok = t.advanced
+                t.result = t.advanced and (tostring(t.note) .. ", then nothing to do") or "nothing to do"
                 return "finish"
             end
             -- The winner builds its states, which go inside execute under its name.

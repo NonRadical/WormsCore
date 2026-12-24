@@ -35,7 +35,8 @@ end, { msgs = { wa.msg.FRAME_FINISH } })
 | Call | Returns |
 | --- | --- |
 | `ai.tick()` | Nothing. Calls the `on_done` of a move that has ended. Call it once a frame. |
-| `ai.use(worm, weapon, {hold=1, force=false, aim=, facing=, power=, fuse=})` | True, or false and a reason. See Weapons. |
+| `ai.use(worm, weapon, {hold=1, force=false, aim=, facing=, power=, fuse=, charge=false})` | True, or false and a reason. See Weapons. |
+| `ai.is_using()` | True while a use holds the fire key down. |
 | `ai.shot(from, target, {weapon=, wind=})` | The aim and power that send a bazooka shell or a grenade nearest to the target, or nil. See Shots. |
 | `ai.can_use(worm, weapon)` | True, or false and a reason. |
 | `ai.usable_in_flight(weapon)` | Whether a worm in flight may use it. |
@@ -235,6 +236,8 @@ Planning:
 
 - An action is one module (`action_<name>.lua`). Its plan holds whatever it needs for the turn: its target, its reach, its spot. To add one, write the module, add it to `M.actions` and give it a preference.
 - Every action's states run as move, pause, use the weapon, pause, retreat, so a turn reads like a person's. `pause.lua` holds the lengths, random within a range (`wa.random`) and in frames; `pause.enabled = false` switches them off.
+- `advance`: the least preferred action, for a worm with nothing better to do: it walks nearer to an enemy (on at most 45% of the time left, no nearer than 90 px, preferring a spot an enemy is seen from) and the rest of the turn is planned again from there, once a turn.
+- The shooter actions charge their shot: `ai.use(..., {power =, charge = true})` holds the fire key until the game's power bar has filled to the power wanted (about 0.013 a frame, so 75 frames for a full bar), and `ai.is_using()` is true while it is held.
 - `jetpack_attack`: for the nearest enemies, a reach through a drop point above each and the best retreat spot outside the blast, then one move with `hold_at_drop`: the worm hovers over the target until it has no sideways speed (dynamite keeps the worm's speed when let go), drops, and flies on. Its evaluation is half for the attack and half the retreat spot's score.
 - `bazooka` and `grenade` (both made by `shooter.lua`): a firing spot with a shot at one of the nearest enemies, looked for among the spots the worm can walk and jump to and, only when none of those gives a shot, among the spots it can fly to; then go there, work the shot out again from where the worm stands, fire, and once the retreat time runs walk to the best scoring spot it allows. The evaluation is 0.6 for how near the target the shot goes off plus 0.4 times the retreat spot's score.
 - `jetpack`: flies to the best scoring spot. Its evaluation is how much better that spot is than where the worm stands, and 0 under a margin.

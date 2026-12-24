@@ -24,6 +24,9 @@ const int MoveTimePercent = 130; //A running move must fit in the retreat time w
 BYTE* Releasing = nullptr; //The worm whose fire key is held down by a use.
 int ReleaseIn = 0;
 int ReleasePower = -1; //16.16 power the shot is let go with, -1 for what the hold gave it.
+bool bCharging = false; //The key is held until the game's own power bar gets to ReleasePower.
+int Held = 0;
+const int MaxChargeFrames = 100; //A charge is let go after this many frames whatever the bar says.
 
 int ToWeapon(lua_State* L, int Index) {
     if (lua_type(L, Index) == LUA_TNUMBER) {
@@ -76,14 +79,15 @@ int WeaponsCanUse(lua_State* L) {
     return PushAnswer(L, CanUse(WormById(ToWormId(L, 1)), ToWeapon(L, 2)));
 }
 
-//ai.use(worm, weapon, {hold=, force=, aim=, facing=, power=, fuse=}): selects the weapon and presses fire, letting go after `hold` frames (default 1).
+//ai.use(worm, weapon, {hold=, force=, aim=, facing=, power=, fuse=, charge=}): selects the weapon and presses fire, letting go after `hold` frames (default 1).
+//With `charge` and `power` the key is held until the power bar has filled to that power, as a player does it.
 //`force` uses it even when the running move would not be finished in the retreat time.
 //`aim` is 0 straight down, 0.5 level, 1 straight up, on the side `facing` (-1 left, 1 right); `power` 0 to 1 is what the shot leaves with; `fuse` is in seconds.
 //True, or false and the reason.
 int WeaponsUse(lua_State* L) {
     BYTE* Worm = WormById(ToWormId(L, 1));
     int Weapon = ToWeapon(L, 2), Hold = 1;
-    bool bForce = false;
+    bool bForce = false, bCharge = false;
     double Aim = -1, Power = -1;
     int Facing = 0, Fuse = 0;
     if (lua_istable(L, 3)) {
@@ -94,7 +98,9 @@ int WeaponsUse(lua_State* L) {
         if (lua_getfield(L, 3, "facing") == LUA_TNUMBER) Facing = lua_tonumber(L, -1) < 0 ? -1 : 1;
         if (lua_getfield(L, 3, "power") == LUA_TNUMBER) Power = lua_tonumber(L, -1);
         if (lua_getfield(L, 3, "fuse") == LUA_TNUMBER) Fuse = static_cast<int>(lua_tointeger(L, -1));
-        lua_pop(L, 6);
+        lua_getfield(L, 3, "charge");
+        bCharge = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 7);
     }
     const char* Why = CanUse(Worm, Weapon, bForce);
     if (Why) return PushAnswer(L, Why);
@@ -111,8 +117,16 @@ int WeaponsUse(lua_State* L) {
     Releasing = Worm;
     ReleaseIn = Hold < 1 ? 1 : Hold;
     ReleasePower = Power < 0 ? -1 : static_cast<int>((Power > 1 ? 1 : Power) * 0x10000);
+    bCharging = bCharge && ReleasePower >= 0;
+    Held = 0;
     Logf("weapon %s used at %d,%d (state 0x%X)", Names[Weapon], Game::X(Worm), Game::Y(Worm), Game::State(Worm));
     return PushAnswer(L, nullptr);
+}
+
+//ai.is_using(): true while a use holds the fire key down.
+int WeaponsIsUsing(lua_State* L) {
+    lua_pushboolean(L, Releasing != nullptr);
+    return 1;
 }
 
 //ai.usable_in_flight(weapon): whether a worm in flight may use it.
@@ -124,8 +138,11 @@ int WeaponsUsableInFlight(lua_State* L) {
 
 void WeaponsFrame(BYTE* Worm) {
     if (!Releasing) return;
-    if (Releasing == Worm && --ReleaseIn > 0) return;
     if (Releasing == Worm) {
+        ++Held;
+        bool bDue = bCharging ? Field<int>(Worm, Game::WormPower) >= ReleasePower || Held >= MaxChargeFrames : --ReleaseIn <= 0;
+        if (!bDue) return;
+        if (bCharging) Logf("charged for %d frames: the bar was at %.3f, let go at %.3f", Held, Field<int>(Worm, Game::WormPower) / 65536.0, ReleasePower / 65536.0);
         if (ReleasePower >= 0) Field<int>(Worm, Game::WormPower) = ReleasePower;
         Game::Message(Worm, Game::MessageRelease);
     }
@@ -136,9 +153,10 @@ void WeaponsReset() {
     Releasing = nullptr;
     ReleaseIn = 0;
     ReleasePower = -1;
+    bCharging = false;
 }
 
 void OpenWeapons(lua_State* L) {
-    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
