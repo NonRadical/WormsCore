@@ -1,0 +1,486 @@
+//Builds the navigation data of nav.h from the land bits.
+//The movement rules mirror WA 3.8.1's CPU search (0x567030).
+#include "nav.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <queue>
+
+namespace Nav {
+
+FBody DefaultBody() {
+    FBody Body;
+    for (int Dy = -9; Dy <= 6; ++Dy) {
+        int Half = Dy <= -6 ? 3 : Dy <= 0 ? 4 : Dy <= 3 ? 3 : 2;
+        Body.Rows.push_back({Dy, -Half, Half});
+    }
+    return Body;
+}
+
+namespace {
+int Mul16(int A, int B) {
+    return static_cast<int>((static_cast<long long>(A) * B) >> 16);
+}
+}
+
+//True when no land lies in columns Left..Right of row Y; anything outside the map is open.
+bool FMap::SpanOpen(int Left, int Right, int Y) const {
+    if (Y < 0 || Y >= H) return true;
+    if (Left < 0) Left = 0;
+    if (Right >= W) Right = W - 1;
+    if (Left > Right) return true;
+    return Run[static_cast<size_t>(Y + Pad) * Pw + Left + Pad] >= Right - Left + 1;
+}
+
+bool FMap::IsFree(int X, int Y) const {
+    if (X >= 0 && Y >= 0 && X < W && Y < H) return (Cells[static_cast<size_t>(Y) * W + X] & ECell::Free) != 0;
+    for (const FBodyRow& Row : Body.Rows)
+        if (!SpanOpen(X + Row.Left, X + Row.Right, Y + Row.Dy)) return false;
+    return true;
+}
+
+int FMap::Walk(int& X, int& Y, int Dir) const {
+    int Nx = X + Dir;
+    if (!IsFree(Nx, Y)) {
+        for (int I = 1; I <= Rules.Step; ++I) {
+            if (IsFree(Nx, Y - I)) {
+                X = Nx;
+                Y -= I;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    X = Nx;
+    for (int I = 0; I < Rules.Step; ++I) {
+        if (!IsFree(Nx, Y + I + 1)) {
+            Y += I;
+            return 1;
+        }
+    }
+    return -1;
+}
+
+bool FMap::Fall(int X, int& Y) const {
+    int At = Y;
+    while (At < H && IsFree(X, At + 1)) ++At;
+    if (At >= H) return false;
+    Y = At;
+    return true;
+}
+
+bool FMap::Flat(int X, int Y) const {
+    for (int Dir = -1; Dir <= 1; Dir += 2) {
+        int Fx = X, Fy = Y;
+        for (int I = 0; I < Rules.FlatReach; ++I) {
+            if (Walk(Fx, Fy, Dir) != 1) return false;
+            if (abs(Fy - Y) > Rules.FlatRise) return false;
+        }
+    }
+    return true;
+}
+
+bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FPoint>* Path, int* Frames) const {
+    const int Vx = Rules.JumpVx[Kind] * Dir, Vy = Rules.JumpVy[Kind];
+    const int XStart = X * 0x10000, YStart = Y * 0x10000;
+    int LastY = YStart, Px = X, Py = Y;
+    bool bInHazard = (Cell(X, Y) & ECell::Hazard) != 0; //A jump may leave a hazard zone, not enter one.
+    for (int T = 0x10000; T < Rules.JumpFrames * 0x10000; T += 0x10000) {
+        int Fx = XStart + Mul16(Vx, T);
+        int Fy = YStart + Mul16(Rules.Gravity, Mul16(T + 0x10000, T)) / 2 + Mul16(Vy, T);
+        int Speed = Fy - LastY;
+        LastY = Fy;
+        int Ix = Fx >> 16, Iy = Fy >> 16;
+        if ((Ix != Px || Iy != Py) && !IsFree(Ix, Iy)) return false;
+        const bool bHazard = (Cell(Ix, Iy) & ECell::Hazard) != 0;
+        if (bHazard && !bInHazard) return false;
+        bInHazard = bHazard;
+        Px = Ix;
+        Py = Iy;
+        if (Path) Path->push_back({Ix, Iy});
+        if (Speed < 0x10000) continue;
+        if (Speed >= Rules.MaxFallSpeed) return false;
+        if (IsFree(Ix, Iy + 2)) continue;
+        if (IsFree(Ix, Iy + 1)) ++Iy;
+        if (Landing) *Landing = {Ix, Iy};
+        if (Frames) *Frames = (T >> 16) + Rules.JumpWait;
+        return true;
+    }
+    return false;
+}
+
+int FMap::FallTime(int Pixels) const {
+    if (Rules.Gravity <= 0) return 0;
+    int Frames = 0;
+    for (long long Speed = 0, Distance = 0; Distance < (static_cast<long long>(Pixels) << 16); ++Frames) {
+        Speed += Rules.Gravity;
+        Distance += Speed;
+    }
+    return Frames;
+}
+
+int FMap::LimitFrames(double Seconds) const {
+    if (Seconds < 0) Seconds = Rules.TurnSeconds;
+    return Seconds > 0 ? static_cast<int>(Seconds * Rules.Fps) : -1;
+}
+
+void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) {
+    W = Grid.W;
+    H = Grid.H;
+    Body = BodyIn;
+    Rules = RulesIn;
+    Pad = 1;
+    for (const FBodyRow& Row : Body.Rows) Pad = std::max({Pad, abs(Row.Dy) + 1, abs(Row.Left) + 1, abs(Row.Right) + 1});
+    Pw = W + 2 * Pad;
+    const size_t Count = static_cast<size_t>(W) * H;
+
+    //Open run lengths: one lookup then answers "is this span of a body row clear".
+    Run.assign(static_cast<size_t>(Pw) * (H + 2 * Pad), 255);
+    for (int Y = 0; Y < H; ++Y) {
+        uint8_t* Out = &Run[static_cast<size_t>(Y + Pad) * Pw];
+        int Open = 255;
+        for (int X = W - 1; X >= 0; --X) {
+            Open = Grid.Solid(X, Y) ? 0 : std::min(255, Open + 1);
+            Out[X + Pad] = static_cast<uint8_t>(Open);
+        }
+        for (int X = Pad - 1; X >= 0; --X) {
+            Open = std::min(255, Open + 1);
+            Out[X] = static_cast<uint8_t>(Open);
+        }
+    }
+
+    Cells.assign(Count, 0);
+    for (int Y = 0; Y < H; ++Y) {
+        for (int X = 0; X < W; ++X) {
+            bool bFits = true;
+            for (const FBodyRow& Row : Body.Rows) {
+                int Width = Row.Right - Row.Left + 1;
+                if (Run[static_cast<size_t>(Y + Row.Dy + Pad) * Pw + X + Row.Left + Pad] < Width) {
+                    bFits = false;
+                    break;
+                }
+            }
+            uint8_t Flags = Grid.Solid(X, Y) ? ECell::Solid : 0;
+            if (bFits) Flags |= ECell::Free;
+            if (Y + Rules.WaterMargin >= Rules.WaterY) Flags |= ECell::Wet;
+            Cells[static_cast<size_t>(Y) * W + X] = Flags;
+        }
+    }
+    for (const FHazard& Z : Rules.Hazards)
+        for (int Y = std::max(0, Z.Y - Z.Ry); Y <= std::min(H - 1, Z.Y + Z.Ry); ++Y)
+            for (int X = std::max(0, Z.X - Z.Rx); X <= std::min(W - 1, Z.X + Z.Rx); ++X)
+                if (!Z.bDiamond || abs(X - Z.X) + abs(Y - Z.Y) <= Z.Rx) Cells[static_cast<size_t>(Y) * W + X] |= ECell::Hazard;
+    for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X)
+            if ((Cells[static_cast<size_t>(Y) * W + X] & ECell::Free) && !IsFree(X, Y + 1)) Cells[static_cast<size_t>(Y) * W + X] |= ECell::Stand;
+
+    //The drop after which the next frame would reach the hurting speed.
+    MaxFall = 0;
+    if (Rules.Gravity > 0) {
+        long long Distance = 0;
+        for (int Speed = 0; Speed + Rules.Gravity < Rules.MaxFallSpeed; Speed += Rules.Gravity) Distance += Speed;
+        MaxFall = static_cast<int>(Distance >> 16);
+    }
+
+    //Platforms: chains of standing cells where the step right and the step back left agree.
+    //Ground too close to the water gets platforms of its own, so a worm there has somewhere to start from; moves only end on dry ones.
+    auto Usable = [&](int X, int Y) { return (Cell(X, Y) & (ECell::Stand | ECell::Avoid)) == ECell::Stand; };
+    auto Standing = [&](int X, int Y) { return (Cell(X, Y) & ECell::Stand) != 0; };
+    auto Wet = [&](int X, int Y) { return (Cell(X, Y) & ECell::Avoid) != 0; };
+    PlatformAt.assign(Count, -1);
+    Platforms.clear();
+    Ys.clear();
+    for (int X = 0; X < W; ++X) {
+        for (int Y = 0; Y < H; ++Y) {
+            if (!Standing(X, Y) || PlatformAt[static_cast<size_t>(Y) * W + X] >= 0) continue;
+            int Id = static_cast<int>(Platforms.size());
+            FPlatform P = {X, 0, static_cast<int>(Ys.size()), 0, 0};
+            P.bWet = Wet(X, Y);
+            int Cx = X, Cy = Y;
+            for (;;) {
+                PlatformAt[static_cast<size_t>(Cy) * W + Cx] = Id;
+                Ys.push_back(static_cast<int16_t>(Cy));
+                ++P.Count;
+                int Nx = Cx, Ny = Cy;
+                if (Walk(Nx, Ny, 1) != 1 || !Standing(Nx, Ny) || Wet(Nx, Ny) != P.bWet || PlatformAt[static_cast<size_t>(Ny) * W + Nx] >= 0) break;
+                int Bx = Nx, By = Ny;
+                if (Walk(Bx, By, -1) != 1 || Bx != Cx || By != Cy) break;
+                Cx = Nx;
+                Cy = Ny;
+            }
+            Platforms.push_back(P);
+        }
+    }
+
+    //Links: stepping or dropping off either end, and the jumps from every column.
+    Links.clear();
+    auto Add = [&](ELinkKind::Type Kind, int Dir, int X0, int Y0, int X1, int Y1, int From, int Frames) {
+        if (!Usable(X1, Y1)) return;
+        int To = Platform(X1, Y1);
+        if (To < 0 || To == From) return;
+        Links.push_back({static_cast<uint8_t>(Kind), static_cast<int8_t>(Dir), static_cast<int16_t>(X0), static_cast<int16_t>(Y0),
+                         static_cast<int16_t>(X1), static_cast<int16_t>(Y1), From, To, Frames});
+    };
+    for (int Id = 0; Id < static_cast<int>(Platforms.size()); ++Id) {
+        const FPlatform& P = Platforms[Id];
+        for (int Dir = -1; Dir <= 1; Dir += 2) {
+            int X0 = Dir < 0 ? P.X0 : P.X0 + P.Count - 1, Y0 = PlatformY(P, X0);
+            int X1 = X0, Y1 = Y0;
+            int Moved = Walk(X1, Y1, Dir);
+            if (Moved == 1) Add(ELinkKind::Walk, Dir, X0, Y0, X1, Y1, Id, WalkTime(1));
+            if (Moved == -1 && Fall(X1, Y1)) Add(Y1 - Y0 <= MaxFall ? ELinkKind::Fall : ELinkKind::LethalFall, Dir, X0, Y0, X1, Y1, Id, WalkTime(1) + FallTime(Y1 - Y0));
+        }
+        for (int I = 0; I < P.Count; ++I) {
+            int X0 = P.X0 + I, Y0 = Ys[P.Ys + I];
+            if (!Flat(X0, Y0)) continue;
+            for (int Kind = 0; Kind < 3; ++Kind) {
+                for (int Dir = -1; Dir <= 1; Dir += 2) {
+                    FPoint Land;
+                    int Frames = 0;
+                    if (!Jump(X0, Y0, Dir, Kind, &Land, nullptr, &Frames)) continue;
+                    if (!Usable(Land.X, Land.Y) || Platform(Land.X, Land.Y) == Id || !Flat(Land.X, Land.Y)) continue;
+                    Add(JumpKinds[Kind], Dir, X0, Y0, Land.X, Land.Y, Id, Frames);
+                }
+            }
+        }
+    }
+    //One link is kept per pair of platforms, kind and direction.
+    auto KeyLess = [](const FLink& A, const FLink& B) {
+        if (A.From != B.From) return A.From < B.From;
+        if (A.To != B.To) return A.To < B.To;
+        if (A.Kind != B.Kind) return A.Kind < B.Kind;
+        return A.Dir < B.Dir;
+    };
+    auto KeySame = [](const FLink& A, const FLink& B) { return A.From == B.From && A.To == B.To && A.Kind == B.Kind && A.Dir == B.Dir; };
+    std::stable_sort(Links.begin(), Links.end(), KeyLess);
+    Links.erase(std::unique(Links.begin(), Links.end(), KeySame), Links.end());
+    for (int I = 0; I < static_cast<int>(Links.size()); ++I) {
+        FPlatform& P = Platforms[Links[I].From];
+        if (P.LinkCount == 0) P.Links = I;
+        ++P.LinkCount;
+    }
+    BuildEdges();
+    BuildAreas();
+}
+
+int FMap::EdgeAt(int Id, int X) const {
+    const FPlatform& P = Platforms[Id];
+    for (int I = P.Edges; I < P.Edges + P.EdgeCount; ++I)
+        if (X >= Edges[I].X0 && X <= Edges[I].X1) return I;
+    return -1;
+}
+
+//Cut each platform's line of standing positions into straight stretches (Douglas-Peucker on whole pixels).
+void FMap::BuildEdges() {
+    Edges.clear();
+    std::vector<FPoint> Spans;
+    const long long Limit = static_cast<long long>(EdgeTolerance) * EdgeTolerance;
+    for (int Id = 0; Id < static_cast<int>(Platforms.size()); ++Id) {
+        FPlatform& P = Platforms[Id];
+        const int16_t* Py = &Ys[P.Ys];
+        P.Edges = static_cast<int>(Edges.size());
+        Spans.clear();
+        Spans.push_back({0, P.Count - 1});
+        while (!Spans.empty()) {
+            FPoint Span = Spans.back();
+            Spans.pop_back();
+            //The column that strays furthest from the straight line between the span's ends.
+            long long Dx = Span.Y - Span.X, Dy = Py[Span.Y] - Py[Span.X], Worst = 0;
+            int Split = -1;
+            for (int I = Span.X + 1; I < Span.Y; ++I) {
+                long long Cross = Dx * (Py[I] - Py[Span.X]) - Dy * (I - Span.X);
+                if (Cross * Cross > Worst) {
+                    Worst = Cross * Cross;
+                    Split = I;
+                }
+            }
+            if (Split >= 0 && Worst > Limit * (Dx * Dx + Dy * Dy)) {
+                Spans.push_back({Split, Span.Y});
+                Spans.push_back({Span.X, Split});
+                continue;
+            }
+            FEdge Edge = {static_cast<int16_t>(P.X0 + Span.X), Py[Span.X], static_cast<int16_t>(P.X0 + Span.Y), Py[Span.Y], Id, -1, 255, 0};
+            int Open = 0;
+            for (int I = Span.X; I <= Span.Y; ++I) {
+                int X = P.X0 + I, Room = 0;
+                while (Room < 255 && Py[I] - Room - 1 >= -Pad && IsFree(X, Py[I] - Room - 1)) ++Room;
+                bool bToTop = Py[I] - Room - 1 < -Pad;
+                if (bToTop) ++Open;
+                else Edge.Headroom = static_cast<uint8_t>(std::min<int>(Edge.Headroom, Room));
+            }
+            Edge.Sky = static_cast<uint8_t>(Open * 100 / (Span.Y - Span.X + 1));
+            Edges.push_back(Edge);
+        }
+        P.EdgeCount = static_cast<int>(Edges.size()) - P.Edges;
+    }
+}
+
+//Areas are the strongly connected groups of platforms (Tarjan, without recursion).
+void FMap::BuildAreas() {
+    const int Count = static_cast<int>(Platforms.size());
+    Areas.clear();
+    std::vector<int> Index(Count, -1), Low(Count, 0), Next(Count, 0), Stack, Path;
+    std::vector<uint8_t> OnStack(Count, 0);
+    int Counter = 0;
+    for (FPlatform& P : Platforms) P.Area = -1;
+    for (int Root = 0; Root < Count; ++Root) {
+        if (Index[Root] >= 0) continue;
+        Path.push_back(Root);
+        while (!Path.empty()) {
+            int V = Path.back();
+            if (Index[V] < 0) {
+                Index[V] = Low[V] = Counter++;
+                Next[V] = Platforms[V].Links;
+                Stack.push_back(V);
+                OnStack[V] = 1;
+            }
+            const FPlatform& P = Platforms[V];
+            if (Next[V] < P.Links + P.LinkCount) {
+                //Areas are what a worm moves between unhurt.
+                const FLink& Link = Links[Next[V]++];
+                if (Link.Kind == ELinkKind::LethalFall) continue;
+                int To = Link.To;
+                if (Index[To] < 0) Path.push_back(To);
+                else if (OnStack[To]) Low[V] = std::min(Low[V], Index[To]);
+                continue;
+            }
+            Path.pop_back();
+            if (!Path.empty()) Low[Path.back()] = std::min(Low[Path.back()], Low[V]);
+            if (Low[V] != Index[V]) continue;
+            int Id = static_cast<int>(Areas.size());
+            FArea Area = {0, 0, 0, 0, 0, 0, 0x7FFF, 0x7FFF, -0x7FFF, -0x7FFF};
+            for (;;) {
+                int Member = Stack.back();
+                Stack.pop_back();
+                OnStack[Member] = 0;
+                Platforms[Member].Area = Id;
+                if (Member == V) break;
+            }
+            Areas.push_back(Area);
+        }
+    }
+    for (const FPlatform& P : Platforms) {
+        FArea& Area = Areas[P.Area];
+        ++Area.Platforms;
+        Area.Edges += P.EdgeCount;
+        Area.Length += P.Count;
+        Area.Left = std::min<int16_t>(Area.Left, static_cast<int16_t>(P.X0));
+        Area.Right = std::max<int16_t>(Area.Right, static_cast<int16_t>(P.X0 + P.Count - 1));
+        for (int I = 0; I < P.Count; ++I) {
+            Area.Top = std::min(Area.Top, Ys[P.Ys + I]);
+            Area.Bottom = std::max(Area.Bottom, Ys[P.Ys + I]);
+        }
+    }
+    for (FEdge& Edge : Edges) Edge.Area = Platforms[Edge.Platform].Area;
+    std::vector<std::vector<int>> Out(Areas.size());
+    for (const FLink& Link : Links) {
+        int From = Platforms[Link.From].Area, To = Platforms[Link.To].Area;
+        if (From == To || Link.Kind == ELinkKind::LethalFall) continue;
+        ++Areas[From].Exits;
+        ++Areas[To].Entries;
+        Out[From].push_back(To);
+    }
+    //How much standing ground each area leads to.
+    std::vector<int> Seen(Areas.size(), -1), Todo;
+    for (int Id = 0; Id < static_cast<int>(Areas.size()); ++Id) {
+        Todo.assign(1, Id);
+        Seen[Id] = Id;
+        while (!Todo.empty()) {
+            int At = Todo.back();
+            Todo.pop_back();
+            Areas[Id].Reach += Areas[At].Length;
+            for (int To : Out[At]) {
+                if (Seen[To] == Id) continue;
+                Seen[To] = Id;
+                Todo.push_back(To);
+            }
+        }
+    }
+}
+
+int FReach::FramesAt(const FMap& Map, int Platform, int X) const {
+    int Best = -1;
+    for (int I = First[Platform]; I < First[Platform + 1]; ++I) {
+        int When = Arrivals[I].Frames + Map.WalkTime(X - Arrivals[I].X);
+        if (Best < 0 || When < Best) Best = When;
+    }
+    return Limit >= 0 && Best > Limit ? -1 : Best;
+}
+
+//Earliest arrivals first.
+//A platform keeps every arrival that walking over from an earlier one does not beat.
+FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int Limit) {
+    const int Count = static_cast<int>(Map.Platforms.size());
+    FReach Out;
+    Out.Limit = Limit;
+    Out.Via.assign(Count, -2);
+    Out.Need.assign(Count, ELinkKind::Walk);
+    Out.Frames.assign(Count, -1);
+    Out.Origin.assign(Count, -1);
+    std::vector<std::vector<FArrival>> Kept(Count);
+    struct FLater {
+        bool operator()(const FArrival& A, const FArrival& B) const { return A.Frames > B.Frames; }
+    };
+    std::priority_queue<FArrival, std::vector<FArrival>, FLater> Open;
+    for (int I = 0; I < static_cast<int>(Starts.size()); ++I)
+        if (Starts[I].Platform >= 0 && (Limit < 0 || Starts[I].Frames <= Limit)) Open.push({Starts[I].Platform, Starts[I].X, Starts[I].Frames, -1, I});
+    while (!Open.empty()) {
+        FArrival At = Open.top();
+        Open.pop();
+        bool bBeaten = false;
+        for (const FArrival& Other : Kept[At.Platform])
+            if (Other.Frames + Map.WalkTime(At.X - Other.X) <= At.Frames) bBeaten = true;
+        if (bBeaten) continue;
+        if (Kept[At.Platform].empty()) {
+            Out.Via[At.Platform] = At.Via;
+            Out.Frames[At.Platform] = At.Frames;
+            Out.Origin[At.Platform] = At.Origin;
+            ++Out.Reached;
+        }
+        Kept[At.Platform].push_back(At);
+        const FPlatform& P = Map.Platforms[At.Platform];
+        for (int I = P.Links; I < P.Links + P.LinkCount; ++I) {
+            const FLink& Link = Map.Links[I];
+            if (!((Kinds >> Link.Kind) & 1)) continue;
+            int When = At.Frames + Map.WalkTime(Link.X0 - At.X) + Link.Frames;
+            if (Limit >= 0 && When > Limit) continue;
+            Open.push({Link.To, Link.X1, When, I, At.Origin});
+        }
+    }
+    Out.First.assign(Count + 1, 0);
+    for (int Id = 0; Id < Count; ++Id) {
+        Out.First[Id] = static_cast<int>(Out.Arrivals.size());
+        Out.Arrivals.insert(Out.Arrivals.end(), Kept[Id].begin(), Kept[Id].end());
+    }
+    Out.First[Count] = static_cast<int>(Out.Arrivals.size());
+    return Out;
+}
+
+FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalDrops) {
+    //A worm at rest can sit a pixel or two off the standing cell, so look just around its position.
+    int Start = -1;
+    const int Near[] = {0, 1, -1, 2, -2};
+    for (int Dy : Near)
+        if (Start < 0) Start = Map.Platform(X, Y + Dy);
+    for (int Dy = 3; Dy <= 12 && Start < 0 && Map.IsFree(X, Y + Dy); ++Dy) Start = Map.Platform(X, Y + Dy);
+    const int Limit = Map.LimitFrames(Seconds);
+    std::vector<FStart> Starts;
+    if (Start >= 0) Starts.push_back({Start, X, 0});
+    //With every kind of move for the times; then again with less, to learn the hardest move each platform needs.
+    FReach Out = ReachFrom(Map, Starts, bCanTakeLethalDrops ? SafeMoves | 1u << ELinkKind::LethalFall : SafeMoves, Limit);
+    Out.Start = Start;
+    for (size_t Id = 0; Id < Out.Need.size(); ++Id) Out.Need[Id] = bCanTakeLethalDrops ? ELinkKind::LethalFall : ELinkKind::Jump;
+    const unsigned Easier[3] = {SafeMoves, 1u << ELinkKind::Walk | 1u << ELinkKind::Fall, 1u << ELinkKind::Walk};
+    const ELinkKind::Type Needs[3] = {ELinkKind::Jump, ELinkKind::Fall, ELinkKind::Walk};
+    for (int Pass = bCanTakeLethalDrops ? 0 : 1; Pass < 3; ++Pass) {
+        FReach Less = ReachFrom(Map, Starts, Easier[Pass], Limit);
+        for (size_t Id = 0; Id < Out.Need.size(); ++Id) {
+            if (Less.Via[Id] == -2) continue;
+            Out.Need[Id] = Needs[Pass];
+            Out.Via[Id] = Less.Via[Id];
+        }
+    }
+    return Out;
+}
+
+}
