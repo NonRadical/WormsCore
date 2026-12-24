@@ -1,0 +1,138 @@
+# Hook points of wkHud: one line per call in WA.exe 3.8.1 (address as linked at 0x400000).
+# address KIND name [stack bytes] [fix=mode] # status: what it draws
+# fix=tl|tc|tr|bl|bc|br keeps a screen piece its size at that window edge when zoomed; fix=world and fix=entity do so for labels.
+# status "seen" = confirmed by hiding it in a running match; "read" = taken from the code only.
+# A CALL site wraps a whole WA function; the sites listed under it run inside that function.
+
+# --- frame
+5340af CALL render.queue 8            # seen running: WA draws the queued commands of the frame
+
+# --- timers, bottom left (turn controller entity)
+55e10f CALL timers fix=bl # seen: every timer below in one call
+55ecfc CALL clock                     # seen: small clock above the turn timer (time elapsed)
+55eb63 CALL round_timer               # read: round time left before sudden death, drawn above the clock
+55e986 TEXT clock.text                # seen: "%02d:%02d" text of clock and round_timer (the parent tells which)
+55e9aa SCREEN_BITMAP clock.draw       # seen: that text on screen
+55ec73 TEXT speed.text                # read: game speed factor "%1.05fx", shown when the speed is not 1
+55ec99 SCREEN_BITMAP speed.draw       # read
+55edde TEXT turn_extra.text           # read: a "%5d" counter left of the turn timer, behind a scheme flag
+55ee04 SCREEN_BITMAP turn_extra.draw  # read
+55ef68 SCREEN_BITMAP turn_timer.frame # seen: the box behind the turn time
+55f30b TEXT turn_timer.text           # seen: turn time left
+55f331 SCREEN_BITMAP turn_timer.draw  # seen: the turn time digits
+55efec CALL turn_timer.split_a        # read: turn time drawn as two separate digits (another display state)
+55f285 CALL turn_timer.split_b        # read: as above, second state
+55e9ff SCREEN_BITMAP turn_timer.split.frame # read: inside split_a/split_b
+55ea26 TEXT turn_timer.split.tens.text      # read
+55ea5e SCREEN_BITMAP turn_timer.split.tens  # read
+55eaa1 TEXT turn_timer.split.units.text     # read
+55ead8 SCREEN_BITMAP turn_timer.split.units # read
+55f0ed TEXT turn_timer.long.a.text    # read: three-part turn time (long turn times)
+55f12b SCREEN_BITMAP turn_timer.long.a # read
+55f16e TEXT turn_timer.long.b.text    # read
+55f1a5 SCREEN_BITMAP turn_timer.long.b # read
+55f1cc TEXT turn_timer.long.c.text    # read
+55f1f6 SCREEN_BITMAP turn_timer.long.c # read
+
+# --- wind, bottom right
+506651 SCREEN_BITMAP wind.draw fix=br # seen: the whole wind bar
+
+# --- team list, bottom centre (team bars entity)
+5636e5 TEXT team.name.text            # seen: team name
+563719 SCREEN_BITMAP team.name fix=bc # seen: team name box
+563771 CALL team.bar.redraw           # seen running: rebuilds a team's flag and health bar image when it changes
+5638da SCREEN_BITMAP team.bar fix=bc # seen: flag and total health bar
+563943 SCREEN_BITMAP team.flag fix=bc # seen: team flag between name and bar
+
+# --- per worm (worm entity)
+511cfc CALL worm.sprite               # seen: the worm itself
+50fd89 SPRITE worm.sprite.draw        # seen
+511d25 CALL worm.labels               # seen: name and health above a worm
+5100a3 TEXT worm.name.text            # seen
+5100ef ENTITY_BITMAP worm.name fix=entity # seen
+5101be TEXT worm.health.text          # seen
+510242 ENTITY_BITMAP worm.health fix=entity # seen
+510128 TEXT worm.label3.text          # read: a third label line in the same function
+51016e ENTITY_BITMAP worm.label3 fix=entity # read
+50ff47 TEXT worm.label_alt.text       # read: another label path at the top of the same function
+50ff74 BITMAP worm.label_alt fix=world # read
+511d31 CALL worm.turn_arrow           # seen: bouncing arrow over the worm whose turn it is
+50f8e7 SPRITE worm.turn_arrow.draw    # seen
+511d2a CALL worm.crosshair            # seen: aiming crosshair
+51d9d5 SPRITE worm.crosshair.draw     # seen
+511d08 CALL worm.aim_extra            # read: a line and a sprite tied to aiming
+51996a DRAW worm.aim_extra.line       # read
+51999e SPRITE worm.aim_extra.sprite   # read
+511d20 CALL worm.offscreen            # read: pointer and label for a worm outside the view
+50fa25 SPRITE worm.offscreen.arrow    # read
+50fa98 TEXT worm.offscreen.text       # read
+50faf6 BITMAP worm.offscreen.label fix=world # read
+511cf0 CALL worm.arrows               # read: two sprites drawn first (selection arrows)
+513b02 SPRITE worm.arrows.a           # read
+513b2b SPRITE worm.arrows.b           # read
+511cf5 CALL worm.bitmap_a             # read: a world bitmap drawn before the worm sprite
+50fcc3 BITMAP worm.bitmap_a.draw      # read
+511d01 CALL worm.text_b               # read: a text label drawn after the worm sprite
+510324 TEXT worm.text_b.text          # read
+51035b BITMAP worm.text_b.draw        # read
+511d48 CALL worm.overlay_c            # read: a sprite and a line
+50076f SPRITE worm.overlay_c.sprite   # read
+500892 DRAW worm.overlay_c.line       # read
+511d4f CALL worm.cursor               # read: a sprite drawn last
+51041b SPRITE worm.cursor.draw        # read
+
+# --- crates
+503dfa CALL crate.a                   # seen running: crate drawing, first form
+503df4 CALL crate.b                   # seen running: crate drawing, second form
+50371b SPRITE crate.a.sprite          # read
+50374e TEXT crate.a.text              # read: label over a crate
+5037a5 BITMAP crate.a.label fix=world # read
+503935 TEXT crate.b.text              # read
+50396a BITMAP crate.b.label fix=world # read
+5039cb SPRITE crate.b.sprite          # seen: the crate
+503a8d TEXT crate.b.text2             # read
+503ac1 BITMAP crate.b.label2 fix=world # read
+
+# --- fuse timers
+507910 CALL mine                      # seen running: a mine and its countdown
+506f75 SPRITE mine.sprite             # seen running
+5070ce TEXT mine.fuse.text            # read: countdown over a triggered mine
+5070fc BITMAP mine.fuse fix=world # read
+50bdb2 CALL missile.a                 # seen running: projectile drawing, first form
+50bda3 CALL missile.b                 # seen running: projectile drawing, second form
+5090b4 SPRITE missile.a.sprite        # read
+509125 TEXT missile.a.fuse.text       # read: fuse countdown over a projectile
+509185 BITMAP missile.a.fuse fix=world # read
+509339 TEXT missile.b.fuse.text       # seen: fuse seconds over a thrown weapon
+509372 TEXT missile.b.fuse.text2      # read
+50939e BITMAP missile.b.fuse fix=world # seen
+
+# --- whole-screen pieces drawn at the end of the frame
+534302 CALL chat_panel                # read: network chat panel (argument is its height)
+534484 CALL esc_menu                  # read: Escape menu overlay
+53448b CALL waiting_textbox           # read: "waiting for players" box
+534492 CALL textbox                   # read: a text box drawn by the runtime, no text seen in a local match
+534ecb TEXT textbox.text              # read
+534498 CALL tail_a 4                  # read: unidentified end-of-frame step
+53449e CALL tail_b                    # read: unidentified end-of-frame step
+
+# --- weapon panel
+569628 SCREEN_BITMAP weapon_panel.draw   # read: the panel image
+569701 SCREEN_SPRITE weapon_panel.sprite_a # read
+56971d SCREEN_SPRITE weapon_panel.sprite_b # read
+
+# --- top of the screen and other team entity pieces
+5533f1 SCREEN_SPRITE stopwatch.icon fix=tl # read: sprite at the top left with a "%02d:%02d.%02d" time
+5534c5 TEXT stopwatch.text            # read
+5534eb SCREEN_BITMAP stopwatch.draw fix=tl # read
+553573 TEXT comment.text              # seen: commentary line at the top middle ("Worm 1 is next")
+5535cd SCREEN_BITMAP comment.draw fix=tc # seen
+554fa2 TEXT team_b.text               # read: unidentified world label
+554fc9 BITMAP team_b.draw             # read
+556a27 SCREEN_BITMAP team_c.draw      # read: unidentified screen bitmap
+556b2c SPRITE team_c.sprite_a         # read
+556bf9 SPRITE team_c.sprite_b         # read
+556c3c BITMAP team_c.bitmap           # read
+556ced SPRITE team_c.sprite_c         # read
+558cad TEXT turn_start.text           # seen: second top line at turn start ("Player One : 5 Sec")
+558ce3 SCREEN_BITMAP turn_start.draw fix=tc # seen
