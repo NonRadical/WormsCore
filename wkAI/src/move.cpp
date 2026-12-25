@@ -68,6 +68,7 @@ struct FPilot {
     int PathCount = 0, Leg = 0, Flown = 0, Rested = 0;
     int Gate = -1; //A corner the worm must get to before any leg after it counts: a path that doubles back would otherwise be cut short.
     bool bLanding = false, bLinedUp = false;
+    bool bUp = false; //The worm has been up at the first point's height: the take-off is over.
     bool bHoldAtGate = false; //Hover at the gate corner once there, until Release.
     bool bHolding = false;
     int Held = 0;
@@ -222,7 +223,9 @@ struct FPilot {
         if (!bLanding) {
             //Take-off: straight up to the first point.
             //Pushing sideways against a wall here pins the worm where it stands.
-            if (Leg == 0 && Y > Path[0][1] + 1.0f) {
+            //Only until it has been up there once: a worm sinking along a short first leg was sent back up and toward the start each time, and hovered its fuel away.
+            if (Y <= Path[0][1] + 1.0f) bUp = true;
+            if (!bUp && Leg == 0) {
                 float Drift = Path[0][0] - X;
                 Press(Worm, true, Drift < -1.5f, Drift > 1.5f);
                 return EFlight::Flying;
