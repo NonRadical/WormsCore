@@ -18,6 +18,8 @@ FBody DefaultBody() {
 }
 
 namespace {
+const int JumpSpread = 3; //Pixels apart a jump may land from different places within its starting pixel.
+const int SolidNear = 7, SolidUnder = 12; //A landing this near a stamped worm or drum, across and up or down, rests on it or against it.
 const int GroundNear = 4; //A jumping worm with land this near under it is taking off or landing.
 const int SunkWithin = 16; //Pixels above a worm its standing position is looked for, for one sunk into the floor.
 const int BanWithin = 3; //Pixels a link's start may be from a banned one and still be it.
@@ -84,6 +86,70 @@ bool FMap::Flat(int X, int Y) const {
     return true;
 }
 
+//One frame's move as the game steps it (sweep 0x4FBDC0), from a 16.16 position along a 16.16 speed.
+//The longer axis goes a pixel at a time and is tested with the other axis where it was, then the other axis is tested where it has got to.
+//0 = moved freely, 1 = stopped by land above or below, 2 = stopped by land to the side; the position is where the worm stopped.
+int FMap::Sweep(int& X, int& Y, int Vx, int Vy) const {
+    const int Tx = X + Vx, Ty = Y + Vy;
+    if ((Tx >> 16) == (X >> 16) && (Ty >> 16) == (Y >> 16)) {
+        X = Tx;
+        Y = Ty;
+        return 0;
+    }
+    const bool bXMajor = !(abs(Vx) < abs(Vy));
+    const int M0 = bXMajor ? X : Y, N0 = bXMajor ? Y : X, Dm = bXMajor ? Vx : Vy, Dn = bXMajor ? Vy : Vx, Tm = bXMajor ? Tx : Ty, Tn = bXMajor ? Ty : Tx;
+    auto Blocked = [&](int Major, int Minor) { return bXMajor ? !IsFree(Major >> 16, Minor >> 16) : !IsFree(Minor >> 16, Major >> 16); };
+    const int Whole = ~0xFFFF, Step = M0 >= Tm ? -0x10000 : 0x10000;
+    int LastM = M0, LastN = N0;
+    for (;;) {
+        const int Next = abs(Tm - LastM) >= 0x10000 ? ((LastM + Step) & Whole) : Tm;
+        if (Blocked(Next, LastN)) {
+            (bXMajor ? X : Y) = Step < 0 ? (LastM & Whole) : (LastM | 0xFFFF);
+            (bXMajor ? Y : X) = LastN;
+            return bXMajor ? 2 : 1;
+        }
+        LastM = Next;
+        const int Done = static_cast<int>((static_cast<long long>(abs(Dm) - abs(Tm - Next)) << 16) / abs(Dm));
+        const int Side = N0 + Mul16(Dn, Done);
+        if ((Side >> 16) != (LastN >> 16) && Blocked(Next, Side)) {
+            (bXMajor ? X : Y) = Next;
+            (bXMajor ? Y : X) = Tn < N0 ? (LastN & Whole) : (LastN | 0xFFFF);
+            return bXMajor ? 1 : 2;
+        }
+        LastN = Side;
+        if (Next == Tm) break;
+    }
+    X = Tx;
+    Y = Ty;
+    return 0;
+}
+
+//A jump flown as the game does it from an exact 16.16 position: true when the first land the worm meets is the floor it comes down on.
+bool FMap::JumpLands(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const {
+    for (int Frame = 1; Frame < Rules.JumpFrames; ++Frame) {
+        Vy += Rules.Gravity;
+        const int Side = Sweep(X, Y, Vx, Vy);
+        if (Side == 0) continue;
+        if (Side != 1 || Vy <= 0 || Vy >= Rules.MaxFallSpeed) return false;
+        *Landing = {X >> 16, Y >> 16};
+        if (Frames) *Frames = Frame + Rules.JumpWait;
+        return true;
+    }
+    return false;
+}
+
+//A worm stands anywhere within its pixel, so a jump must come down in about the same place from each corner of it and from its middle.
+bool FMap::JumpSure(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const {
+    if (!JumpLands(X * 0x10000 + 0x8000, Y * 0x10000, Vx, Vy, Landing, Frames)) return false;
+    static const int Corners[4][2] = {{0, 0}, {0xFFFF, 0}, {0, 0xFFFF}, {0xFFFF, 0xFFFF}};
+    for (const int* Corner : Corners) {
+        FPoint Other;
+        if (!JumpLands(X * 0x10000 + Corner[0], Y * 0x10000 + Corner[1], Vx, Vy, &Other, nullptr)) return false;
+        if (abs(Other.X - Landing->X) > JumpSpread || abs(Other.Y - Landing->Y) > JumpSpread) return false;
+    }
+    return true;
+}
+
 bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FPoint>* Path, int* Frames) const {
     const int Vx = Rules.JumpVx[Kind] * Dir, Vy = Rules.JumpVy[Kind];
     const int XStart = X * 0x10000, YStart = Y * 0x10000;
@@ -107,9 +173,14 @@ bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FP
         if (Speed < 0x10000) continue;
         if (Speed >= Rules.MaxFallSpeed) return false;
         if (IsFree(Ix, Iy + 2)) continue;
-        if (IsFree(Ix, Iy + 1)) ++Iy;
-        if (Landing) *Landing = {Ix, Iy};
-        if (Frames) *Frames = (T >> 16) + Rules.JumpWait;
+        //The sampled flight above only sorts out the hopeless ones cheaply; the game's own stepping decides.
+        FPoint Land;
+        int Taken = 0;
+        if (!JumpSure(X, Y, Vx, Vy, &Land, &Taken)) return false;
+        for (const FSolidBox& B : Rules.Solids)
+            if (Land.X + SolidNear >= B.Left && Land.X - SolidNear <= B.Right && Land.Y + SolidUnder >= B.Top && Land.Y - SolidUnder <= B.Bottom) return false;
+        if (Landing) *Landing = Land;
+        if (Frames) *Frames = Taken;
         return true;
     }
     return false;

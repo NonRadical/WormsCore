@@ -22,7 +22,7 @@ const double Pi = 3.14159265358979323846;
 const double FullSpeed = 24;      //Pixels a frame a shot leaves with at full power.
 const int FuseFrames = 50, MaxFuse = 5;
 const int MaxFrames = 600;        //A shot still in the air after this long is given up.
-const int Clearance = 3;          //Pixels of land-free room a shot that goes off on contact is flown with.
+const int ShellPad = 2;            //Pixels a shell's mask is grown by on every side when it is flown.
 const int GrazeWithin = 7;        //Pixels from land at which a shot in flight is passing too close: two real shells clipped land the model cleared by less.
 const int GrazeFrom = 24;         //Pixels from the shooter before that is looked at, since the ground it stands on is always near.
 const int GrazeBefore = 20;       //Pixels before where it goes off that it stops being looked at.
@@ -68,8 +68,11 @@ bool Solid(const FLand& Grid, double X, double Y) {
     return Grid.Solid(static_cast<int>(std::floor(X)), static_cast<int>(std::floor(Y)));
 }
 
+//A shell's mask is the grenade's box, 7 wide and 5 high: a cross of points let it past corners of land the real one clipped.
+//It is flown ShellPad px fatter all round: the flight is not the game's to the part of a pixel, and real shells went off on land the bare mask passed by a pixel or two.
 bool Touches(const FLand& Grid, double X, double Y) {
-    return Solid(Grid, X, Y) || Solid(Grid, X - Clearance, Y) || Solid(Grid, X + Clearance, Y) || Solid(Grid, X, Y - Clearance) || Solid(Grid, X, Y + Clearance);
+    const int Px = static_cast<int>(std::floor(X)), Py = static_cast<int>(std::floor(Y));
+    return Grid.Touching(Px - ShellPad, Py - ShellPad) || Grid.Touching(Px + ShellPad, Py - ShellPad) || Grid.Touching(Px - ShellPad, Py + ShellPad) || Grid.Touching(Px + ShellPad, Py + ShellPad);
 }
 
 bool Near(const FLand& Grid, double X, double Y, int R) {

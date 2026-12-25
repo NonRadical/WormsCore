@@ -17,6 +17,7 @@ param(
     [int]$Timeout = 240,                    # flight: seconds to wait for each outcome
     [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
     [switch]$Keep,                          # flight: leave the game running afterwards
+    [switch]$Jumps,                         # ai: record every jump a move makes, not only the ones that go wrong
     [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1")
 )
 
@@ -28,6 +29,7 @@ $arguments = @("/nointro", "/wk", "/wkargs", "wktest=$Scenario", "wklevel=$Level
 if ($To) { $arguments += "wkto=$To" }
 if ($Ai) { $arguments += "wkai=$Ai" }
 if ($Runs -gt 1) { $arguments += "wkruns=$Runs" }
+if ($Jumps) { $arguments += "wkjumps=1" }
 if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
 # wkNav's overlay mode is "nav": { "debug": n } in User\settings.json.
 $settingsFile = Join-Path $GameDir "User\settings.json"

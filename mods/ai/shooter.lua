@@ -108,6 +108,7 @@ function M.action(config)
 
     function A.usable(turn)
         if turn.worm:ammo(config.weapon) == 0 then return false, "no " .. config.weapon end
+        if turn.gave_up and turn.gave_up[config.name] then return false, "had no shot from the spot it went to" end
         return true
     end
 
@@ -154,7 +155,8 @@ function M.action(config)
             E.info.spots[#E.info.spots + 1] = entry
             local late = (spot.frames or 0) > frames_left
             entry.late = late or nil
-            local found = not late and aim(spot, turn, entry.shots)
+            -- A worm stands anywhere within the spot's pixel: the middle is the best guess.
+            local found = not late and aim({ x = spot.x + 0.5, y = spot.y }, turn, entry.shots)
             for _, shot in ipairs(entry.shots) do E.why[shot.why] = (E.why[shot.why] or 0) + 1 end
             if late then E.why.late = (E.why.late or 0) + 1 end
             if not found then return end
@@ -238,7 +240,7 @@ function M.action(config)
                         enter = function(t)
                             if plan.stay then return end
                             if plan.via == "air" then plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0 })
-                            else plan.move = plan.reach.ground:move_to(plan.spot) end
+                            else plan.move = plan.reach.ground:move_to(plan.spot, { within = 1 }) end
                         end,
                         update = function(t)
                             if not plan.move or plan.move.status == "done" then return "aim" end
@@ -258,7 +260,16 @@ function M.action(config)
                                 -- A throw starts at the worm's exact place, and a part of a pixel there changes where it bounces.
                                 plan.exact = { x = t.worm.x, y = t.worm.y }
                                 local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm) })
-                                if not found then return failed(t, string.format("no shot at worm %d from %d,%d, where the worm ended up", plan.target.id, at.x, at.y)) end
+                                -- The plan was made for the spot's pixel, and the part of a pixel the worm stands on can undo it: then any enemy will do.
+                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm) }) end
+                                if not found then
+                                    -- The rest of the turn is planned again from here, without this weapon.
+                                    t.gave_up = t.gave_up or {}
+                                    t.gave_up[config.name] = true
+                                    t.note = string.format("%s: no shot from %d,%d, where the worm ended up", config.name, at.x, at.y)
+                                    wa.log(string.format("BRAIN turn %d: %s, planning again", t.number or 0, t.note))
+                                    return "await_ready"
+                                end
                                 plan.fired_shot = found.shot
                             end
                             local shot = plan.fired_shot

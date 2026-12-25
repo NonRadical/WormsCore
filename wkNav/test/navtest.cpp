@@ -133,6 +133,14 @@ int main(int Argc, char** Argv) {
     printf("%dx%d built in %.1f ms: %d standing columns, %d platforms, %d edges, %d areas (%d closed), %d links\n", Map.W, Map.H, Ms, Columns,
            static_cast<int>(Map.Platforms.size()), static_cast<int>(Map.Edges.size()), static_cast<int>(Map.Areas.size()), Closed, static_cast<int>(Map.Links.size()));
 
+    //NAVTEST_LINKS=x,y lists the links that start within 3 px of a spot.
+    if (const char* Spot = getenv("NAVTEST_LINKS")) {
+        int Sx = 0, Sy = 0;
+        sscanf_s(Spot, "%d,%d", &Sx, &Sy);
+        for (const Nav::FLink& L : Map.Links)
+            if (abs(L.X0 - Sx) <= 3 && abs(L.Y0 - Sy) <= 3) printf("link kind %d dir %d: %d,%d -> %d,%d\n", static_cast<int>(L.Kind), L.Dir, L.X0, L.Y0, L.X1, L.Y1);
+    }
+
     //Edges must cover their platform end to end and stay within the tolerance of the standing positions.
     int Bad = 0;
     double Worst = 0;

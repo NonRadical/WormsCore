@@ -20,7 +20,15 @@ struct FLand {
     int W = 0, H = 0;
     //Optional W*H bytes, zeroed for each new map, where Touching keeps its answers (1 clear, 2 touching).
     uint8_t* Memo = nullptr;
-    bool Solid(int X, int Y) const { return X >= 0 && Y >= 0 && X < W && Y < H && (Cells[static_cast<size_t>(Y) * W + X] & Nav::ECell::Solid) != 0; }
+    //Crates and mines: a worm walks into them, so the map leaves them out, but a shot meets them.
+    const Nav::FSolidBox* Loose = nullptr;
+    int LooseCount = 0;
+    bool Solid(int X, int Y) const {
+        if (X >= 0 && Y >= 0 && X < W && Y < H && (Cells[static_cast<size_t>(Y) * W + X] & Nav::ECell::Solid) != 0) return true;
+        for (int I = 0; I < LooseCount; ++I)
+            if (X >= Loose[I].Left && X <= Loose[I].Right && Y >= Loose[I].Top && Y <= Loose[I].Bottom) return true;
+        return false;
+    }
     //Whether a bouncing weapon at this pixel touches land: its mask is a box 7 wide and 5 high (read from a grenade in the game).
     bool Touching(int X, int Y) const;
 };

@@ -30,6 +30,9 @@ struct FHazard {
     bool operator==(const FHazard& O) const { return X == O.X && Y == O.Y && Rx == O.Rx && Ry == O.Ry && bDiamond == O.bDiamond; }
 };
 
+//The box of a worm or oil drum stamped into the land.
+struct FSolidBox { int Left, Top, Right, Bottom; };
+
 //Movement constants, in WA's units (16.16 fixed point where noted).
 struct FRules {
     int Step = 8;               //Most pixels one walk step climbs or drops.
@@ -47,6 +50,7 @@ struct FRules {
     int TurnSeconds = 45;         //The scheme's turn time, 0 when turns are not timed; the default limit of a query.
     int WalkFrames = 0x1DA13;     //16.16 frames per pixel walked: WA's walk cycle covers 9 px in 0x10000 / 0xF5C frames.
     std::vector<FHazard> Hazards; //Zones to keep out of.
+    std::vector<FSolidBox> Solids; //No jump ends on one of these: a worm that comes down on another worm does not stay where land would hold it.
     int JumpClear = 1;            //Pixels to either side a jump keeps from land while it is clear of the ground: a worm takes off a pixel from where it was planned to.
     int JumpWait = 21;            //Frames between the jump key and leaving the ground (measured in the game, not read from it).
 };
@@ -149,6 +153,9 @@ struct FMap {
     bool Flat(int X, int Y) const;
     //Fly a jump (kind 0 or 1) from a standing position; true with the landing when it lands unhurt.
     bool Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FPoint>* Path = nullptr, int* Frames = nullptr) const;
+    int Sweep(int& X, int& Y, int Vx, int Vy) const;
+    bool JumpLands(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const;
+    bool JumpSure(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const;
     //Frames to walk this many pixels across, and to drop this many pixels from rest.
     int WalkTime(int Pixels) const { return static_cast<int>((static_cast<long long>(Pixels < 0 ? -Pixels : Pixels) * Rules.WalkFrames + 0xFFFF) >> 16); }
     int FallTime(int Pixels) const;

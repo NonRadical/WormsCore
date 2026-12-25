@@ -954,20 +954,56 @@ int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, co
 }
 
 //Shot::FLand for a map, with the memo of what touches land kept for as long as the same map is used within a frame.
-Shot::FLand LandOf(const Nav::FMap& Map) {
+//The boxes of what wa.<Table>.all() lists (crates, mines): the mask's box when the entity can be read, else a box of the given half size.
+void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector<Nav::FSolidBox>& Out) {
+    const int Top = lua_gettop(L);
+    lua_getglobal(L, "wa");
+    if (lua_istable(L, -1) && lua_getfield(L, -1, Table) == LUA_TTABLE && lua_getfield(L, -1, "all") == LUA_TFUNCTION && lua_pcall(L, 0, 1, 0) == LUA_OK && lua_istable(L, -1)) {
+        const int List = lua_gettop(L);
+        for (int I = 1; lua_geti(L, List, I) != LUA_TNIL; ++I) {
+            int X = 0, Y = 0;
+            if (ToPosition(L, -1, &X, &Y)) {
+                Nav::FSolidBox Box = {X - HalfW, Y - HalfH, X + HalfW, Y + HalfH};
+                lua_getfield(L, -1, "id");
+                BYTE* Entity = reinterpret_cast<BYTE*>(static_cast<uintptr_t>(static_cast<long long>(lua_tonumber(L, -1))));
+                lua_pop(L, 1);
+                if (Entity && !IsBadReadPtr(Entity, 0xE0)) {
+                    BYTE* Shape = Field<BYTE*>(Entity, 0xDC);
+                    if (Shape && !IsBadReadPtr(Shape, 0x20)) {
+                        const int W = Field<int>(Shape, 0xC), H = Field<int>(Shape, 0x10), Cx = Field<int>(Shape, 0x14), Cy = Field<int>(Shape, 0x18);
+                        if (W > 0 && H > 0 && W <= 64 && H <= 64 && Cx >= 0 && Cy >= 0 && Cx <= W && Cy <= H) Box = {X - Cx, Y - Cy, X - Cx + W - 1, Y - Cy + H - 1};
+                    }
+                }
+                static int Logged = 0;
+                if (Logged < 6 && ++Logged) Logf("shot land: %s at %d,%d, box %d,%d to %d,%d", Table, X, Y, Box.Left, Box.Top, Box.Right, Box.Bottom);
+                Out.push_back(Box);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_settop(L, Top);
+}
+
+Shot::FLand LandOf(lua_State* L, const Nav::FMap& Map) {
     static std::vector<uint8_t> Memo;
+    static std::vector<Nav::FSolidBox> Loose;
     static const Nav::FMap* MemoMap = nullptr;
     static unsigned MemoFrame = 0;
     if (MemoMap != &Map || MemoFrame != FrameNumber() || Memo.size() != Map.Cells.size()) {
         Memo.assign(Map.Cells.size(), 0);
         MemoMap = &Map;
         MemoFrame = FrameNumber();
+        Loose.clear();
+        AddLoose(L, "crates", 9, 9, Loose);
+        AddLoose(L, "mines", 4, 3, Loose);
     }
     Shot::FLand Land;
     Land.Cells = Map.Cells.data();
     Land.W = Map.W;
     Land.H = Map.H;
     Land.Memo = Memo.data();
+    Land.Loose = Loose.data();
+    Land.LooseCount = static_cast<int>(Loose.size());
     return Land;
 }
 
@@ -1001,7 +1037,7 @@ int AiShot(lua_State* L) {
     if (lua_getfield(L, 3, "wind") == LUA_TNUMBER) World.Wind = lua_tonumber(L, -1);
     if (lua_getfield(L, 3, "gravity") == LUA_TNUMBER) World.Gravity = lua_tonumber(L, -1);
     lua_pop(L, 3);
-    Shot::FLand Land = LandOf(Map);
+    Shot::FLand Land = LandOf(L, Map);
     Shot::FResult Result;
     if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Result)) {
         lua_pushnil(L);
@@ -1072,7 +1108,7 @@ int NavObstacles(lua_State* L) {
     lua_newtable(L);
     int Count = 0;
     for (int I = 0; I < Snapshot->ObstacleCount; ++I) {
-        if (Kind && Snapshot->Obstacles[I].Kind != Kind) continue;
+        if (Snapshot->Obstacles[I].Kind < 0 || (Kind && Snapshot->Obstacles[I].Kind != Kind)) continue;
         PushObstacle(L, Snapshot->Obstacles[I]);
         lua_rawseti(L, -2, ++Count);
     }
@@ -1091,7 +1127,7 @@ int NavObstacleNear(lua_State* L) {
     double Nearest = 0;
     for (int I = 0; I < Snapshot->ObstacleCount; ++I) {
         const FWkNavObstacle& O = Snapshot->Obstacles[I];
-        if (Kind && O.Kind != Kind) continue;
+        if (O.Kind < 0 || (Kind && O.Kind != Kind)) continue;
         double Dx = X < O.Left ? O.Left - X : X > O.Right ? X - O.Right : 0, Dy = Y < O.Top ? O.Top - Y : Y > O.Bottom ? Y - O.Bottom : 0;
         double Distance = sqrt(Dx * Dx + Dy * Dy);
         if (!Best || Distance < Nearest) Best = &O, Nearest = Distance;
@@ -1130,7 +1166,7 @@ int AiShotPath(lua_State* L) {
     lua_pop(L, 5);
     Fraction(L, 1, &World);
     std::vector<double> Points;
-    Shot::Path(LandOf(Map), World, Weapon, {X, Y}, Aim, Power, Facing, &Points);
+    Shot::Path(LandOf(L, Map), World, Weapon, {X, Y}, Aim, Power, Facing, &Points);
     lua_createtable(L, static_cast<int>(Points.size() / 2), 0);
     for (size_t I = 0; I + 1 < Points.size(); I += 2) {
         lua_createtable(L, 0, 2);

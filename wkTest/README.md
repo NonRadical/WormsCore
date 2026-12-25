@@ -19,6 +19,7 @@ A WormKit module for Worms Armageddon 3.8.1 that starts the game straight into a
 ```
 
 - `-Worms 1..8` sets how many worms each team has (the quick game's own number is 4).
+- `-Jumps` (scenario `ai`) passes `wkjumps=1`: wkAI then keeps a `jump` repro record of every jump a move makes, not only the ones that land away from the plan.
 - `-Level 1..5` sets the computer's level, `-NavDebug n` turns on wkNav's overlay, `-Keep` leaves the game open, `-Timeout s` is per result.
 - For `flight` the script prints each result, closes the game and exits 0 only when every run passed.
 

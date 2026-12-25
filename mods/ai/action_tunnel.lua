@@ -39,6 +39,7 @@ M.max_frames = 300   -- The dig is given up after this long.
 function M.usable(turn)
     if turn.free_torch and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
     if turn.worm:ammo(M.weapon) == 0 then return false, "no blow torch" end
+    if turn.gave_up and turn.gave_up.tunnel then return false, "had no dig from the spot it went to" end
     return true
 end
 
@@ -223,7 +224,7 @@ function M.evaluator(turn)
             states = {
                 -- Walking to the spot the dig starts from.
                 go = {
-                    enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from) end end,
+                    enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from, { within = 1 }) end end,
                     update = function(t)
                         if not plan.move or plan.move.status == "done" then return "ready" end
                         if not plan.move.running then return failed(t, "walk to the digging spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
@@ -237,7 +238,14 @@ function M.evaluator(turn)
                         if not nav.ready() then return end
                         local at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
                         local dig = dig_from(at, plan.goal)
-                        if not dig then return failed(t, string.format("no dig stays in the land from %d,%d, where the worm ended up", at.x, at.y)) end
+                        if not dig then
+                            -- The rest of the turn is planned again from here, without the torch.
+                            t.gave_up = t.gave_up or {}
+                            t.gave_up.tunnel = true
+                            t.note = string.format("tunnel: no dig stays in the land from %d,%d, where the worm ended up", at.x, at.y)
+                            wa.log(string.format("BRAIN turn %d: %s, planning again", t.number or 0, t.note))
+                            return "await_ready"
+                        end
                         local ok, why = ai.use(t.worm, M.weapon, { aim = dig.aim, facing = dig.facing })
                         if ok then
                             plan.dig, plan.at = dig, at

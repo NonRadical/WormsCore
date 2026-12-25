@@ -142,7 +142,7 @@ function M.evaluator(turn)
             states = {
                 -- Walking to the spot the shaft starts from.
                 go = {
-                    enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from) end end,
+                    enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from, { within = 1 }) end end,
                     update = function(t)
                         if not plan.move or plan.move.status == "done" then return "ready" end
                         if not plan.move.running then return failed(t, "walk to the drilling spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end

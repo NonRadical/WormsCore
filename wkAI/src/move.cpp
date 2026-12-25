@@ -14,6 +14,7 @@ namespace {
 const char* const MoveType = "ai.move";
 
 //Ground moves.
+const int FlightTrailEvery = 4; //Frames between the places kept of a flight, for the record of one that fails.
 const int DefaultWithin = 4;
 const int LandWithin = 8;        //Pixels from a move's planned end that count as having made it.
 const int ArriveHeight = 12;     //Most pixels above or below the target's height at the end.
@@ -50,6 +51,7 @@ const float SideBraking = 0.15f;                //Sideways speed per frame count
 const float FallSteep = 3.0f;                   //A leg is fallen without thrust when it goes this many times more down than across.
 const float FallNear = 6.0f;                    //It must also be this close to the path, further off the worm flies back to it.
 const int StuckFrames = 8, EscapeFrames = 10, MaxEscapes = 6;
+const int NoGainFrames = 40; //Frames a flight may go without getting nearer its end before a way out is tried.
 const int MaxCorners = 512;
 
 void Press(BYTE* Worm, bool bUp, bool bLeft, bool bRight) {
@@ -72,6 +74,8 @@ struct FPilot {
     float HoldX = 0, HoldY = 0;
     float LastX = 0, LastY = 0, SeenX = 0, SeenY = 0;
     int Still = 0, EscapeLeft = 0, Escapes = 0; //Frames without moving in flight, frames left of a way out, ways out tried.
+    float BestLeft = 1e9f; //The least path the worm has had left to fly.
+    int SinceGain = 0;     //Frames since that last went down.
     const char* Why = "";
 
     void Begin(const std::vector<float>& Points) {
@@ -264,6 +268,14 @@ struct FPilot {
                 Left += Length;
                 if (I == Leg) ToCorner = Length;
             }
+            //No nearer the end of the path for a while: caught on a corner of land the path passes closely, so the ways out are tried.
+            if (Left < BestLeft - 2.0f) BestLeft = Left, SinceGain = 0;
+            else if (++SinceGain > NoGainFrames) {
+                SinceGain = 0;
+                if (++Escapes > MaxEscapes) return Fail("stuck");
+                EscapeLeft = EscapeFrames;
+                return EFlight::Flying;
+            }
             float EX = Path[Last][0] - X, EY = Path[Last][1] - Y;
             float ToEnd = sqrtf(EX * EX + EY * EY);
             if (Left < Arrive && ToEnd < Arrive * 2) {
@@ -344,6 +356,7 @@ struct FMoveState {
     int Still = 0, LastX = 0, LastY = 0; //Frames the worm has rested on the ground without moving.
     int WalkSeenX = 0, WalkStuck = 0, WalkDir = 0, Reversals = 0;
     bool bLeftGround = false, bRetried = false;
+    std::vector<int> Trail; //A jump as the game flew it: x, y and speed in 16.16 and the state, a frame at a time.
     int ReplanX = 0, ReplanY = 0, SameSpot = 0; //Where the way was last planned again, and how often in a row from there.
     Nav::FBans Bans;       //Moves that went wrong in this move: the way is not planned through them again.
     const char* Pending = ""; //Why the move fails when no way is found after a flight went wrong.
@@ -406,6 +419,53 @@ std::string MoveJson(const FMoveState* Move, const char* Why) {
         Out += Text;
     }
     return Out + "]}";
+}
+
+//The rules and worm mask the jump was planned with.
+void JumpFacts(const Nav::FMap& Map, const FWkNavObstacle*, int, void* User) {
+    std::string& Out = *static_cast<std::string*>(User);
+    char Text[160];
+    sprintf_s(Text, ",\"gravity\":%d,\"jump_vx\":[%d,%d,%d],\"jump_vy\":[%d,%d,%d],\"body\":[", Map.Rules.Gravity, Map.Rules.JumpVx[0], Map.Rules.JumpVx[1], Map.Rules.JumpVx[2],
+              Map.Rules.JumpVy[0], Map.Rules.JumpVy[1], Map.Rules.JumpVy[2]);
+    Out += Text;
+    for (size_t I = 0; I < Map.Body.Rows.size(); ++I) {
+        sprintf_s(Text, "%s[%d,%d,%d]", I ? "," : "", Map.Body.Rows[I].Dy, Map.Body.Rows[I].Left, Map.Body.Rows[I].Right);
+        Out += Text;
+    }
+    Out += "]";
+}
+
+//A jump as a repro record: the link, the frames the game flew and what it was planned with.
+std::string JumpJson(const FMoveState* Move, const FStep& S, bool bOnPlan) {
+    char Text[200];
+    sprintf_s(Text, "{\"jump\":\"%s\",\"ok\":%s,\"dir\":%d,\"from\":[%d,%d],\"to\":[%d,%d],\"at\":[%d,%d],\"trail\":[", StepName(S.Kind), bOnPlan ? "true" : "false", S.Dir, S.From.X,
+              S.From.Y, S.To.X, S.To.Y, Game::X(Move->Worm), Game::Y(Move->Worm));
+    std::string Out = Text;
+    for (size_t I = 0; I < Move->Trail.size(); ++I) Out += (I ? "," : "") + std::to_string(Move->Trail[I]);
+    Out += "]";
+    UseMap(JumpFacts, &Out);
+    return Out + "}";
+}
+
+//A failed flight as a repro record: the path's corners and where the worm was every few frames (x, y, leg, fuel, state).
+std::string FlightJson(const FMoveState* Move) {
+    char Text[200];
+    sprintf_s(Text, "{\"why\":\"%s\",\"at\":[%d,%d],\"target\":[%d,%d],\"flown\":%d,\"every\":%d,\"path\":[", Move->Pilot.Why, Game::X(Move->Worm), Game::Y(Move->Worm),
+              Move->Plan.Target.X, Move->Plan.Target.Y, Move->Pilot.Flown, FlightTrailEvery);
+    std::string Out = Text;
+    for (int I = 0; I < Move->Pilot.PathCount; ++I) {
+        sprintf_s(Text, "%s[%.1f,%.1f]", I ? "," : "", Move->Pilot.Path[I][0], Move->Pilot.Path[I][1]);
+        Out += Text;
+    }
+    Out += "],\"trail\":[";
+    for (size_t I = 0; I < Move->Trail.size(); ++I) Out += (I ? "," : "") + std::to_string(Move->Trail[I]);
+    return Out + "]}";
+}
+
+//True in a launch that records every jump, not only the ones that go wrong: wkjumps=1 on the command line.
+bool AllJumps() {
+    static const bool bAll = strstr(GetCommandLineA(), "wkjumps=1") != nullptr;
+    return bAll;
 }
 
 //Ends a move: lets go of the keys and drops a worm still in the air out of its jet pack unless it arrived.
@@ -488,6 +548,8 @@ bool WalkTo(FMoveState* Move, int TargetX, bool* bOff) {
     int Dir = Dx < 0 ? -1 : 1;
     if (Move->WalkDir && Dir != Move->WalkDir) ++Move->Reversals;
     Move->WalkDir = Dir;
+    //The game's own walk message, as a player's key sends it each frame: only a worm that has had an input message collects the crates it walks into (worm+0x154).
+    Game::Message(Worm, Dir < 0 ? Game::MessageWalkLeft : Game::MessageWalkRight);
     Press(Worm, false, Dir < 0, Dir > 0);
     Move->WalkStuck = X == Move->WalkSeenX ? Move->WalkStuck + 1 : 0;
     Move->WalkSeenX = X;
@@ -527,12 +589,17 @@ void GroundFrame(FMoveState* Move) {
         if (Game::State(Worm) == Game::StateWalking || Move->Still < 3) return;
         Move->Sub = 1;
         Move->Wait = 0;
+        Move->Trail.clear();
         if (Nav::IsJump(S.Kind)) {
             PressJump(Worm, S);
         }
         return;
     }
     ++Move->Wait;
+    if (Nav::IsJump(S.Kind) && Move->Trail.size() < 5 * 400) {
+        const int Row[5] = {Field<int>(Worm, Game::EntityX), Field<int>(Worm, Game::EntityY), Field<int>(Worm, Game::EntityVX), Field<int>(Worm, Game::EntityVY), Game::State(Worm)};
+        Move->Trail.insert(Move->Trail.end(), Row, Row + 5);
+    }
     bool bDrop = S.Kind == Nav::ELinkKind::Fall || S.Kind == Nav::ELinkKind::LethalFall;
     if (!Game::Grounded(Worm)) Move->bLeftGround = true;
     if (!Move->bLeftGround) {
@@ -560,7 +627,9 @@ void GroundFrame(FMoveState* Move) {
         if (Move->Wait > AirFrames) Fail(Move, "stuck");
         return;
     }
-    if (abs(X - S.To.X) > LandWithin || abs(Y - S.To.Y) > LandWithin) {
+    const bool bOnPlan = abs(X - S.To.X) <= LandWithin && abs(Y - S.To.Y) <= LandWithin;
+    if (Nav::IsJump(S.Kind) && ReproOn() && (!bOnPlan || AllJumps())) Repro("jump", JumpJson(Move, S, bOnPlan));
+    if (!bOnPlan) {
         Logf("move: %s from %d,%d planned to %d,%d", StepName(S.Kind), S.From.X, S.From.Y, S.To.X, S.To.Y);
         BanStep(Move);
         return BeginReplan(Move, "came down away from the planned landing");
@@ -596,6 +665,7 @@ void FlightFrame(FMoveState* Move) {
         }
         Move->FuelStart = Field<int>(Worm, Game::WormFuel);
         Move->Pilot.Begin(Move->Plan.Flight);
+        Move->Trail.clear();
         if (Move->Plan.bDrop) {
             Move->DropCorner = Move->Pilot.CornerAt(Move->Plan.DropX, Move->Plan.DropY);
             if (Move->DropCorner > 0 && Move->DropCorner < Move->Pilot.PathCount - 2) {
@@ -607,6 +677,10 @@ void FlightFrame(FMoveState* Move) {
         Logf("move: jet pack on, fuel %.2f, %d corners", Move->FuelStart / 65536.0, Move->Pilot.PathCount);
     }
     EFlight Result = Move->Pilot.Tick(Worm);
+    if (Move->Pilot.Flown % FlightTrailEvery == 0 && Move->Trail.size() < 5 * 400) {
+        const int Row[5] = {Field<int>(Worm, Game::EntityX) >> 16, Field<int>(Worm, Game::EntityY) >> 16, Move->Pilot.Leg, Field<int>(Worm, Game::WormFuel) >> 16, Game::State(Worm)};
+        Move->Trail.insert(Move->Trail.end(), Row, Row + 5);
+    }
     if (Game::Flying(Worm)) Move->FuelUsed = abs(Move->FuelStart - Field<int>(Worm, Game::WormFuel));
     if (Move->Plan.bDrop && !Move->bAtDrop) {
         float DX = Field<int>(Worm, Game::EntityX) / 65536.0f - Move->Plan.DropX, DY = Field<int>(Worm, Game::EntityY) / 65536.0f - Move->Plan.DropY;
@@ -619,6 +693,7 @@ void FlightFrame(FMoveState* Move) {
     if (Result == EFlight::Failed) {
         //Come down where the worm is and go on by ground when a way is left.
         Logf("move: the flight failed (%s) after %d frames at %d,%d", Move->Pilot.Why, Move->Pilot.Flown, Game::X(Worm), Game::Y(Worm));
+        if (ReproOn()) Repro("flight_failed", FlightJson(Move));
         if (Game::Flying(Worm)) Game::SetState(Worm, Game::StateFalling);
         Move->Pending = Move->Pilot.Why;
         Move->Plan.Steps.clear();

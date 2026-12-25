@@ -15,8 +15,10 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 ## How it works
 
 - The rules mirror the stock computer player's own search. The worm's collision mask, gravity and jump speeds are read from the game.
+- A jump is flown the way the game moves a worm (`FMap::Sweep`: a pixel of the longer axis at a time, each step tested against the land), from the middle and the four corners of its starting pixel, since a worm stands anywhere within a pixel. It is only a link when all five come down within 3 px of each other with no land touched on the way. No jump ends on or against a stamped worm or oil drum.
 - The data is rebuilt on a worker thread whenever the land or an obstacle changes. The air mesh recuts only the 64 px tiles a change can affect.
 - Other worms and oil drums are obstacles, except the worm whose turn it is. Crates are ignored, since worms walk into them. Each obstacle is kept with its kind, position, worm id and box (`FWkNavObstacle`), and handed out with the data.
+- Another worm is left out of the land only when its mask really overlaps the active worm's; one that merely stands close blocks the walk and is stamped. Mines are stamped as solid too. Crates are not: a worm collects them.
 - Mines and flames are hazard zones: no link, jump or flight goes through one. A mine's zone is its whole trigger range.
 - Ground near the water or in a hazard zone forms "wet" platforms: a worm can leave them, but nothing ends on them.
 - Every move has a duration in frames, so a query can be limited by time. The default limit is the scheme's turn time.

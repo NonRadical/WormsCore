@@ -41,13 +41,13 @@ const DWORD EntityMask = 0x34; //Bit per collision layer the entity is stopped b
 const DWORD EntityKind = 0x20, EntityX = 0x84, EntityY = 0x88, EntityShape = 0xDC, WormTurn = 0x104, WormTeam = 0xFC, WormIndex = 0x100;
 const DWORD ShapeMasked = 0x4, ShapeW = 0xC, ShapeH = 0x10, ShapeCx = 0x14, ShapeCy = 0x18, ShapeGrids = 0x1C;
 const int LayerLand = 1, LayerWorms = 2, KindWorm = 0x12, WormShapeIndex = 3;
+const int MaxPassed = 64;
 const int Layers = 32, MaxObstacles = 256, MaxHazards = 320, MaxEyes = 64;
 //What the navigation does with each kind of entity.
 //Crates are walked into and collected, so they are left out.
 //A mine goes off when a worm's position is within its range (|dx| + |dy|, routine 0x507140, range at mine+0x120).
 //A flame (kind 0x18, not in the collision layers) burns what is within a box around it (0x54FAD0): 5 px plus 15 times its size at +0x34.
 const int KindMine = 8, KindCrate = 15, KindFire = 0x18;
-const int OverlapX = 9, OverlapY = 16; //Another worm this near the one with the turn overlaps it, and is not stamped.
 const DWORD MineRange = 0x120, FireX = 0x40, FireY = 0x44, FireSize = 0x34, FireAlive = 0x6C;
 const DWORD RuntimeRoot = 0x8, EntityChildCount = 0x10, EntityChildren = 0x14; //The entity tree, where the flames are found.
 const int HazardMargin = 2; //Pixels added around a flame's zone.
@@ -56,6 +56,16 @@ const int FireGrid = 8; //Flames flicker: their zones are rounded out to this ma
 const int MaxTree = 8192;
 const DWORD WormStoppedBy = 0x420CC6; //A worm's mask when none can be read: land, worms, mines, oil drums and three more layers.
 const int JumpAngle[3] = {0x2AAA, 0x38E3, 0x3D70}; //60 and 80 degrees, and the backflip's 86.4 (take-off code at 0x515F06).
+
+//True when two worm masks this far apart share a pixel.
+//A worm standing in the one with the turn is not stamped, since it would leave no place to stand; one that only stands close blocks the walk and must be.
+bool MasksOverlap(int Dx, int Dy) {
+    static const Nav::FBody Body = Nav::DefaultBody();
+    for (const Nav::FBodyRow& Mine : Body.Rows)
+        for (const Nav::FBodyRow& Other : Body.Rows)
+            if (Mine.Dy == Other.Dy + Dy && Mine.Left <= Other.Right + Dx && Mine.Right >= Other.Left + Dx) return true;
+    return false;
+}
 const int JumpSpeed = 0x48000;
 const DWORD WeaponJetFuel = 0x7098; //The jet pack's entry (62 of 0x1D0 bytes) at +0x38: fuel at the start, 0 unlimited.
 const DWORD InfoTurnTime = 0xD932;  //The scheme's turn time in seconds, one byte.
@@ -139,6 +149,8 @@ struct FView {
     int TurnSeconds;       //The scheme's turn time, 0 untimed, -1 unknown.
     int ObstacleCount;     //Everything a worm collides with, except the land and the worm whose turn it is.
     FObstacle Obstacles[MaxObstacles];
+    int PassedCount;       //What is in a worm's layers and not stamped: crates, and anything whose shape is not a mask.
+    FObstacle Passed[MaxPassed];
     int HazardCount; //Zones to keep out of: around mines and flames.
     Nav::FHazard Hazards[MaxHazards];
     int EyeCount; //Worms of other teams than the one with the turn.
@@ -215,19 +227,23 @@ bool ReadView(FView* Out) {
                 const int Kind = Field<int>(Object, EntityKind);
                 if (Kind == KindWorm && Field<int>(Object, WormTurn)) continue;
                 //A worm standing in the one with the turn would leave it no place to stand: the two walk apart freely in the game.
-                if (Kind == KindWorm && V.bWorm && abs(static_cast<int>((Field<long>(Object, EntityX) - V.WormX) >> 16)) < OverlapX
-                    && abs(static_cast<int>((Field<long>(Object, EntityY) - V.WormY) >> 16)) < OverlapY)
+                if (Kind == KindWorm && V.bWorm && MasksOverlap(static_cast<int>(Field<long>(Object, EntityX) >> 16) - static_cast<int>(V.WormX >> 16),
+                                                                 static_cast<int>(Field<long>(Object, EntityY) >> 16) - static_cast<int>(V.WormY >> 16)))
                     continue;
-                if (Kind == KindCrate) continue;
+                BYTE* Mask = Field<BYTE*>(Object, EntityShape);
+                const bool bMasked = Mask && Field<DWORD>(Mask, 0) == ShapeVtable + Delta;
+                if (Kind == KindCrate || (Kind != KindMine && !bMasked)) {
+                    if (V.PassedCount < MaxPassed) V.Passed[V.PassedCount++] = {bMasked ? Mask : nullptr, static_cast<int>(Field<long>(Object, EntityX) >> 16), static_cast<int>(Field<long>(Object, EntityY) >> 16), -Kind, 0};
+                    continue;
+                }
                 if (Kind == KindMine) {
                     int Range = Field<int>(Object, MineRange);
                     Range = (Range > 0 && Range < 200 ? Range : 48) * MineZonePercent / 100;
                     if (V.HazardCount < MaxHazards)
                         V.Hazards[V.HazardCount++] = {static_cast<int>(Field<long>(Object, EntityX) >> 16), static_cast<int>(Field<long>(Object, EntityY) >> 16), Range, Range, true};
-                    continue;
+                    //A mine is also solid: a worm can come to rest on one that does not go off, and stands higher than the land there.
+                    if (!bMasked) continue;
                 }
-                BYTE* Mask = Field<BYTE*>(Object, EntityShape);
-                if (!Mask || Field<DWORD>(Mask, 0) != ShapeVtable + Delta) continue;
                 V.Obstacles[V.ObstacleCount++] = {Mask, static_cast<int>(Field<long>(Object, EntityX) >> 16), static_cast<int>(Field<long>(Object, EntityY) >> 16), Kind,
                                                   Kind == KindWorm ? Field<int>(Object, WormTeam) * 16 + Field<int>(Object, WormIndex) : 0};
             }
@@ -483,7 +499,11 @@ void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
     for (const FObstacle& O : Job->Obstacles) {
         Stamp(O, Job->Bits.data(), V.Stride, V.W, V.H, V.Bpp);
         Job->Stamped.push_back(Describe(O));
+        const FWkNavObstacle& Box = Job->Stamped.back();
+        Job->Rules.Solids.push_back({Box.Left, Box.Top, Box.Right, Box.Bottom});
     }
+    //Kept with a negative kind for the records: seen, not stamped.
+    for (int I = 0; I < V.PassedCount; ++I) Job->Stamped.push_back(V.Passed[I].Shape ? Describe(V.Passed[I]) : FWkNavObstacle{V.Passed[I].Kind, V.Passed[I].X, V.Passed[I].Y, 0, V.Passed[I].X, V.Passed[I].Y, V.Passed[I].X, V.Passed[I].Y});
     Nav::FBodyRow Rows[32];
     int Count = ReadBodyRows(V, Rows, 32);
     if (Count > 0) Job->Body.Rows.assign(Rows, Rows + Count);
