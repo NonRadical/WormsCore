@@ -3,16 +3,23 @@
 -- Each script is a module with on_turn(worm) and on_frame(worm), called for the computer's worm whose turn it is.
 -- "wkai=<name>" on the command line picks the script: brain (the default; brain-free lets worms fly without a jet pack in stock), movetest, shottest or selftest.
 
-local names = { movetest = "movetest", cratetest = "cratetest", stacktest = "stacktest", allytest = "allytest", overlaptest = "overlaptest", drilltest = "drilltest", chutetest = "chutetest", chutefall = "chutefall", torchtest = "torchtest", shottest = "shottest", selftest = "selftest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain", ["brain-tunnel"] = "brain", ["brain-dig"] = "brain", ["brain-error"] = "brain", ["brain-mixed"] = "brain" }
+local names = { movetest = "movetest", cratetest = "cratetest", stacktest = "stacktest", ledgetest = "ledgetest", allytest = "allytest", overlaptest = "overlaptest", drilltest = "drilltest", chutetest = "chutetest", chutefall = "chutefall", torchtest = "torchtest", shottest = "shottest", selftest = "selftest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain", ["brain-tunnel"] = "brain", ["brain-dig"] = "brain", ["brain-error"] = "brain", ["brain-mixed"] = "brain" }
 local script = require(names[ai.arg("wkai") or ""] or "brain")
 local current
 
 ai.replace_cpu(true)
 
 wa.on.worm_message(function(worm, msg)
-  if not worm.turn or not ai.is_cpu(worm) then return end
+  -- A script with `players` set also gets the turns of players' worms.
+  if not worm.turn or not (script.players or ai.is_cpu(worm)) then return end
   if worm.id ~= current then
     current = worm.id
+    -- "wkdrums=0" takes the oil drums off the map by putting them in the water, for tests that want bare land.
+    if ai.arg("wkdrums") == "0" then
+      for _, drum in ipairs(wa.oil.all()) do
+        wa.log("drum at " .. drum.x .. "," .. drum.y .. " sunk: " .. tostring(drum:warp({ x = drum.x, y = wa.world.water() + 40, vx = 0, vy = 0 })))
+      end
+    end
     script.on_turn(worm)
   end
   -- Calls the on_done of a move that has ended.

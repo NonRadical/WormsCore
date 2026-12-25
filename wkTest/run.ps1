@@ -6,11 +6,13 @@
 #               -Runs n flies n matches in the one launch (a new quick game each time); exits 0 when all pass.
 #   ai          nobody plays: the worms are left to AI packs (wkAI.dll); the game is left running.
 #               -Ai name is passed on as wkai=name, which a pack reads with ai.arg("wkai").
+#   players     every team is a player's; the game is left running. With -Ai ledgetest -To "x,y" the worm with the turn is put there.
 #   mixed       the quick game as it is: a player's team against a computer team; the game is left running.
 param(
     [string]$Scenario = "cpu-vs-cpu",
     [ValidateRange(1, 5)][int]$Level = 3,   # computer strength (cpu-vs-cpu)
     [string]$Ai = "",                       # ai: the name handed to the scripts
+    [switch]$NoDrums,                       # ai: the pack takes the oil drums off the map
     [string]$To = "",                       # flight: landing position in world pixels
     [ValidateRange(0, 8)][int]$Worms = 0,   # worms on each team, 0 keeps the quick game's own number
     [int]$Runs = 1,                         # flight: matches to fly in this launch
@@ -29,6 +31,7 @@ $log = Join-Path $GameDir "wkTest.log"
 $arguments = @("/nointro", "/wk", "/wkargs", "wktest=$Scenario", "wklevel=$Level")
 if ($To) { $arguments += "wkto=$To" }
 if ($Ai) { $arguments += "wkai=$Ai" }
+if ($NoDrums) { $arguments += "wkdrums=0" }
 if ($Runs -gt 1) { $arguments += "wkruns=$Runs" }
 if ($Jumps) { $arguments += "wkjumps=1" }
 if ($Map) {

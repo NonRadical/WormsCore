@@ -6,6 +6,7 @@
 //Scenario flight: no computer, the worm whose turn it is flies its jet pack along a flight planned by wkNav.dll.
 //In flight "wkto=x,y" names the landing (otherwise wkNav picks one) and the outcome goes to the log as RESULT.
 //Scenario ai: both teams are the computer's and nothing is flown here, for the AI packs that take the computer's place (wkAI.dll).
+//Scenario players: every team is a player's, for looking at things by hand.
 //Scenario mixed: the quick game as it is, a player's team against a computer team, to see that AI packs leave the player's worms alone.
 //In flight "wkruns=n" does it n times in one launch: each match is ended and a new quick game started.
 #define WIN32_LEAN_AND_MEAN
@@ -122,7 +123,7 @@ void BeforeMatch() {
             Logf("team %d \"%s\": %d worms -> %d", I + 1, Name, Team[TeamWormCount], WormsPerTeam);
             Team[TeamWormCount] = static_cast<BYTE>(WormsPerTeam);
         }
-        if (strcmp(Scenario, "flight") == 0 && Owner < 0) {
+        if ((strcmp(Scenario, "flight") == 0 || strcmp(Scenario, "players") == 0) && Owner < 0) {
             Team[0] = 0;
             Logf("team %d \"%s\": computer -> player (nobody plays it)", I + 1, Name);
         } else if ((strcmp(Scenario, "cpu-vs-cpu") == 0 || strcmp(Scenario, "ai") == 0) && Owner >= 0) {
@@ -814,7 +815,7 @@ void Install(HMODULE Self) {
     Logf("wkTest: scenario \"%s\", computer level %d", Scenario, CpuLevel);
     bool bFlight = strcmp(Scenario, "flight") == 0;
     if (Argument("wkto", Value, sizeof(Value)) && sscanf_s(Value, "%d,%d", &TargetX, &TargetY) != 2) TargetX = TargetY = -1;
-    if (strcmp(Scenario, "cpu-vs-cpu") != 0 && strcmp(Scenario, "ai") != 0 && strcmp(Scenario, "mixed") != 0 && !bFlight) {
+    if (strcmp(Scenario, "cpu-vs-cpu") != 0 && strcmp(Scenario, "ai") != 0 && strcmp(Scenario, "mixed") != 0 && strcmp(Scenario, "players") != 0 && !bFlight) {
         Logf("unknown scenario; nothing was changed");
         Scenario[0] = 0;
         return;
