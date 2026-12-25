@@ -21,6 +21,8 @@ extern "C" void __cdecl WkTestBeforeMatch();
 extern "C" void __cdecl WkTestWormFrame(BYTE* Worm);
 extern "C" void* WkTestContinue = nullptr;
 extern "C" void* WkTestWormContinue = nullptr;
+extern "C" void* WkTestLoadContinue = nullptr;
+extern "C" void* WkTestMapObject = nullptr; //The front end's map object, seen when WA loads a map into it.
 
 namespace {
 //Addresses are for WA.exe 3.8.1 as linked at 0x400000.
@@ -45,14 +47,22 @@ const int CpuPercentPerLevel = 20;
 //Front end controls (dialog item ids).
 const int MainLogo = 1753, MainSinglePlayer = 1000; //Main menu: its logo tells it apart from other screens using id 1000.
 const int SingleQuickGame = 1347;
+//With a map the match is made on the game creation screen, which plays on the map in DATA\current.thm.
+const int MainCreateGame = 1002, CreateTeams = 1032, CreateMap = 1710, CreateStart = 1000;
+const int TeamRowX = 40, TeamRowY = 30; //The first team row of the barracks list, in its own pixels.
+const int PictureMap = 3; //A map as WA keeps a chosen one (current.thm) is a type number followed by the file: 3 for a picture, whose PNG must carry WA's "waLV" chunk and 113 palette entries at most.
+const DWORD LoadMapFile = 0x44A9A0, MapType = 0x554; //WA's loader of such a file into a screen's map object, and the object's type field.
+const DWORD ShowMapFile = 0x44BC50; //The routine a screen calls to take a map file (stdcall: object, path; 0 = refused): it readies the object and runs the loader, as when a network host sends its map.
+const DWORD LoadMapCalls[3] = {0x44816E, 0x44B403, 0x44BCEE}; //Its calls from the front end: the first argument is the map object.
 
 char LogPath[MAX_PATH] = "";
 DWORD Delta = 0;
 char Scenario[64] = "";
 int CpuLevel = 3;
+char MapName[128] = "";  //A map file in User\SavedLevels the match is played on, empty for the front end's own map.
 int WormsPerTeam = 0; //Worms each team starts with, 0 to keep the front end's choice.
 int TargetX = -1, TargetY = -1; //Flight: the landing asked for, -1 to let wkNav pick.
-int Step = 0;                   //Front end progress: 0 main menu, 1 single player screen, 2 done.
+int Step = 0;                   //Front end progress: 0 main menu, 1 single player screen, 2 done; with a map: 10 game screen, 11 and 12 teams added, 13 started.
 DWORD PressedAt = 0;
 int Runs = 1, Run = 0;          //Flight: matches to fly in this launch, and how many are over.
 
@@ -519,12 +529,133 @@ void Press(HWND Button) {
     PressedAt = GetTickCount();
 }
 
+int DumpPress = 0; //Exploring the front end: a control id pressed once on the main menu, with the controls of each screen logged.
+bool bDump = false;
+
+BOOL CALLBACK DumpChild(HWND Window, LPARAM Param) {
+    if (!IsWindowVisible(Window)) return TRUE;
+    char Class[64] = "", Text[64] = "";
+    GetClassNameA(Window, Class, sizeof(Class));
+    GetWindowTextA(Window, Text, sizeof(Text));
+    RECT R;
+    GetWindowRect(Window, &R);
+    unsigned* Sum = reinterpret_cast<unsigned*>(Param);
+    if (Sum) *Sum = *Sum * 31 + GetDlgCtrlID(Window);
+    else Logf("  control %d %s \"%s\" at %ld,%ld %ldx%ld", GetDlgCtrlID(Window), Class, Text, R.left, R.top, R.right - R.left, R.bottom - R.top);
+    return TRUE;
+}
+
+BOOL CALLBACK DumpThread(HWND Window, LPARAM Param) {
+    EnumChildWindows(Window, DumpChild, Param);
+    return TRUE;
+}
+
+//Logs the visible controls whenever the set of them changes.
+void DumpScreen() {
+    static unsigned LastSum = 0;
+    static DWORD LastAt = 0;
+    if (GetTickCount() - LastAt < 1000) return;
+    LastAt = GetTickCount();
+    unsigned Sum = 0;
+    EnumThreadWindows(GetCurrentThreadId(), DumpThread, reinterpret_cast<LPARAM>(&Sum));
+    if (Sum == LastSum) return;
+    LastSum = Sum;
+    Logf("screen:");
+    EnumThreadWindows(GetCurrentThreadId(), DumpThread, 0);
+}
+
+//The game's folder: this module sits beside WA.exe.
+void GameFile(char* Out, size_t Size, const char* Name) {
+    strcpy_s(Out, Size, LogPath);
+    if (char* Slash = strrchr(Out, '\\')) *Slash = 0;
+    strcat_s(Out, Size, Name);
+}
+
+//Has WA take the map the launcher prepared (DATA\wktest.thm: the type number and then the picture, see tools\wamap.py) into the screen's map object.
+bool LoadMap() {
+    static char Thm[MAX_PATH]; //The map object keeps the pointer.
+    GameFile(Thm, sizeof(Thm), "\\DATA\\wktest.thm");
+    if (GetFileAttributesA(Thm) == INVALID_FILE_ATTRIBUTES) {
+        Logf("map: %s is missing", Thm);
+        return false;
+    }
+    BYTE* Map = static_cast<BYTE*>(WkTestMapObject);
+    __try {
+        int Before = *reinterpret_cast<int*>(Map + MapType);
+        int Result = reinterpret_cast<int(__stdcall*)(BYTE*, const char*)>(At<BYTE>(ShowMapFile))(Map, Thm);
+        int After = *reinterpret_cast<int*>(Map + MapType);
+        Logf("map \"%s\": WA %s it, map type %d -> %d", MapName, Result ? "took" : "refused", Before, After);
+        return Result && After == PictureMap;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Logf("map \"%s\": fault in WA's map loader", MapName);
+        return false;
+    }
+}
+
+//A left click on a control, as WA's own list controls take it.
+void Click(HWND Window, int X, int Y) {
+    LPARAM At = MAKELPARAM(X, Y);
+    SendMessageA(Window, WM_MOUSEMOVE, 0, At);
+    SendMessageA(Window, WM_LBUTTONDOWN, MK_LBUTTON, At);
+    SendMessageA(Window, WM_LBUTTONUP, 0, At);
+}
+
+//The front end with a map: the game creation screen, two teams from its list, start.
+void WalkWithMap() {
+    if (Step == 0) {
+        HWND Button = Control(MainCreateGame);
+        if (!Button || !Control(MainLogo)) return;
+        Logf("main menu: create a game, on map \"%s\"", MapName);
+        Press(Button);
+        Step = 10;
+    } else if (Step == 10 || Step == 11) {
+        HWND Teams = Control(CreateTeams);
+        if (!Teams || !Control(CreateMap)) return;
+        if (Step == 10) {
+            if (!WkTestMapObject) {
+                Logf("game screen: no map object seen; nothing started");
+                Step = 13;
+                return;
+            }
+            if (!LoadMap()) {
+                Step = 13;
+                return;
+            }
+        }
+        //The first row of the barracks: a click moves that team into the game.
+        Click(Teams, TeamRowX, TeamRowY);
+        PressedAt = GetTickCount();
+        Logf("game screen: team %d added", Step - 9);
+        ++Step;
+    } else if (Step == 12) {
+        HWND Start = Control(CreateStart);
+        if (!Start) return;
+        Logf("game screen: start");
+        Press(Start);
+        Step = 13;
+    }
+}
+
 //Called from the message loop: press the next button once its screen is up.
 void Walk() {
+    if (bDump) {
+        DumpScreen();
+        static bool bPressed = false;
+        if (!bPressed && DumpPress && Control(MainLogo) && Control(DumpPress)) {
+            bPressed = true;
+            Logf("pressing %d", DumpPress);
+            Press(Control(DumpPress));
+        }
+        return;
+    }
     static DWORD Last = 0;
     DWORD Now = GetTickCount();
-    if (Step >= 2 || Now - Last < 200 || Now - PressedAt < 1500) return;
+    if (Step == 2 || Step >= 13 || Now - Last < 200 || Now - PressedAt < 1500) return;
     Last = Now;
+    if (MapName[0]) {
+        WalkWithMap();
+        return;
+    }
     if (Step == 0) {
         HWND Button = Control(MainSinglePlayer);
         if (!Button || !Control(MainLogo)) return;
@@ -617,7 +748,6 @@ bool PatchCall(DWORD Address, void* Hook, void** Next, DWORD Target) {
 }
 
 extern "C" void __cdecl WkTestBeforeMatch() { BeforeMatch(); }
-
 extern "C" void __cdecl WkTestWormFrame(BYTE* Worm) {
     __try {
         FlightFrame(Worm);
@@ -639,6 +769,14 @@ extern "C" __declspec(naked) void WkTestWormHook() {
         popfd
         popad
         jmp dword ptr [WkTestWormContinue]
+    }
+}
+
+extern "C" __declspec(naked) void WkTestLoadHook() {
+    __asm {
+        mov eax, [esp + 4]
+        mov dword ptr [WkTestMapObject], eax
+        jmp dword ptr [WkTestLoadContinue]
     }
 }
 
@@ -669,6 +807,10 @@ void Install(HMODULE Self) {
     if (Argument("wklevel", Value, sizeof(Value))) CpuLevel = atoi(Value);
     if (Argument("wkworms", Value, sizeof(Value)) && atoi(Value) >= 1 && atoi(Value) <= 8) WormsPerTeam = atoi(Value);
     if (Argument("wkruns", Value, sizeof(Value)) && atoi(Value) > 1) Runs = atoi(Value);
+    if (Argument("wkdump", Value, sizeof(Value))) {
+        bDump = true;
+        DumpPress = atoi(Value);
+    }
     Logf("wkTest: scenario \"%s\", computer level %d", Scenario, CpuLevel);
     bool bFlight = strcmp(Scenario, "flight") == 0;
     if (Argument("wkto", Value, sizeof(Value)) && sscanf_s(Value, "%d,%d", &TargetX, &TargetY) != 2) TargetX = TargetY = -1;
@@ -682,6 +824,14 @@ void Install(HMODULE Self) {
         Logf("this is not the WA 3.8.1 this module knows; nothing was changed");
         Scenario[0] = 0;
         return;
+    }
+    if (Argument("wkmap", MapName, sizeof(MapName))) {
+        for (DWORD Call : LoadMapCalls) {
+            if (PatchCall(Call, &WkTestLoadHook, &WkTestLoadContinue, LoadMapFile)) continue;
+            Logf("map: WA's map loader is not where this module expects it; the quick game's map is used");
+            MapName[0] = 0;
+            break;
+        }
     }
     bool bPeek = PatchImport(Wa, "USER32.dll", "PeekMessageA", &HookPeekMessageA, reinterpret_cast<void**>(&NextPeekMessageA));
     bool bGet = PatchImport(Wa, "USER32.dll", "GetMessageA", &HookGetMessageA, reinterpret_cast<void**>(&NextGetMessageA));

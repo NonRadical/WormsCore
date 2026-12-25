@@ -17,6 +17,7 @@ param(
     [int]$Timeout = 240,                    # flight: seconds to wait for each outcome
     [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
     [switch]$Keep,                          # flight: leave the game running afterwards
+    [string]$Map = "",                      # a map file in User\SavedLevels to play on (picture maps), empty for the quick game's own
     [switch]$Jumps,                         # ai: record every jump a move makes, not only the ones that go wrong
     [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1")
 )
@@ -30,6 +31,14 @@ if ($To) { $arguments += "wkto=$To" }
 if ($Ai) { $arguments += "wkai=$Ai" }
 if ($Runs -gt 1) { $arguments += "wkruns=$Runs" }
 if ($Jumps) { $arguments += "wkjumps=1" }
+if ($Map) {
+    # The map goes in as WA keeps a chosen one; the module has WA load it on the game creation screen.
+    $source = Join-Path $GameDir "User\SavedLevels\$Map"
+    if (-not (Test-Path $source)) { throw "no map $Map in User\SavedLevels" }
+    & python "$PSScriptRoot\..\tools\wamap.py" $source (Join-Path $GameDir "DATA\wktest.thm")
+    if ($LASTEXITCODE -ne 0) { throw "the map could not be prepared" }
+    $arguments += "wkmap=$Map"
+}
 if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
 # wkNav's overlay mode is "nav": { "debug": n } in User\settings.json.
 $settingsFile = Join-Path $GameDir "User\settings.json"
