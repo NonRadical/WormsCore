@@ -31,12 +31,16 @@ const DWORD StaleAfter = 250;
 const int OverlayOrder = 10;
 
 const BYTE FlagClipped = 32, FlagNoHead = 64;
+//How WA plays a sheet, from the sheet's header.
+const WORD PlayLoops = 1, PlayThereAndBack = 2;
+//The frozen worm's put-away sprites, which WA plays over 8/9 of the phase when reversed.
+const DWORD FirstShortReverse = 469, LastShortReverse = 471;
 
 #pragma pack(push, 1)
 struct FTrackFrame { BYTE Flags, Radius; short X, Y, Tilt; BYTE Eye[4]; short ClipAngle, ClipDistance; };
 #pragma pack(pop)
 
-struct FSheet { int W, H, Count; const FTrackFrame* Frames; };
+struct FSheet { int W, H, Count; WORD Play; const FTrackFrame* Frames; };
 
 //What WA drew for one worm this frame.
 struct FWormDraw { BYTE* Worm; DWORD Sprite, Phase; long X, Y, CameraX, CameraY; };
@@ -87,7 +91,7 @@ bool LoadTrack() {
     for (DWORD I = 0; I < SheetCount; ++I) {
         if (At + 24 > Size) return false;
         const WORD* Head = reinterpret_cast<const WORD*>(&TrackData[At + 16]);
-        FSheet Sheet = {Head[0], Head[1], Head[2], reinterpret_cast<const FTrackFrame*>(&TrackData[At + 24])};
+        FSheet Sheet = {Head[0], Head[1], Head[2], Head[3], reinterpret_cast<const FTrackFrame*>(&TrackData[At + 24])};
         At += 24 + Sheet.Count * sizeof(FTrackFrame);
         if (At > Size) return false;
         Sheets.push_back(Sheet);
@@ -149,13 +153,23 @@ IDirect3DTexture9* LoadTexture(IDirect3DDevice9* Device, const wchar_t* Path) {
     return Texture;
 }
 
-//Which frame of a sheet WA shows for a phase (0 to 0x10000 over the animation), as its sprite blit works it out.
-int FrameAt(DWORD Sprite, DWORD Phase, int Count) {
-    if (Sprite & SpriteReverse) Phase = 0x10000 - Phase;
-    if (Phase > 0x10000) Phase &= 0xFFFF;
-    if (Phase > 0xFFFF) Phase = 0xFFFF;
-    int Index = static_cast<int>((static_cast<unsigned long long>(Phase) * Count) >> 16);
-    return Index < Count ? Index : Count - 1;
+//Which frame of a sheet WA shows for a phase (0 to 0x10000 over the animation): its sprite blit 0x56B080 and frame lookup 0x4FAD30.
+int FrameAt(DWORD Sprite, DWORD Phase, const FSheet& Sheet) {
+    long At = static_cast<long>(Phase);
+    if (Sprite & SpriteReverse) {
+        At = 0x10000 - At;
+        DWORD Id = Sprite & 0xFFFF;
+        if (Id >= FirstShortReverse && Id <= LastShortReverse) At = At * 8 / 9;
+    }
+    if (Sheet.Play & PlayLoops) At &= 0xFFFF;
+    else if (At < 0) At = 0;
+    else if (At >= 0x10000) At = 0xFFFF;
+    if (Sheet.Play & PlayThereAndBack) {
+        At = (At & 0xFFFF) * 2;
+        if (At >= 0x10000) At = 0x1FFFE - At;
+    }
+    int Index = static_cast<int>((At * Sheet.Count) >> 16);
+    return Index < 0 ? 0 : Index < Sheet.Count ? Index : Sheet.Count - 1;
 }
 
 //Cut a polygon down to the side of a line where X * Nx + Y * Ny <= Distance.
@@ -178,7 +192,7 @@ void DrawHat(IDirect3DDevice9* Device, const FWormDraw& Draw, float Scale, float
     WORD Slot = SheetOfSprite[Draw.Sprite & 0xFFFF];
     if (!Slot) return;
     const FSheet& Sheet = Sheets[Slot - 1];
-    const FTrackFrame& Track = Sheet.Frames[FrameAt(Draw.Sprite, Draw.Phase, Sheet.Count)];
+    const FTrackFrame& Track = Sheet.Frames[FrameAt(Draw.Sprite, Draw.Phase, Sheet)];
     if (Track.Flags & FlagNoHead) return;
     FHat& Hat = Hats[(Field<DWORD>(Draw.Worm, WormTeam) * 3 + Field<DWORD>(Draw.Worm, WormIndex)) % Hats.size()];
     if (!Hat.bTried) {

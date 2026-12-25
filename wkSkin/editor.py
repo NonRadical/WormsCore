@@ -62,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(open(os.path.join(HERE, "editor.html"), "rb").read(), "text/html; charset=utf-8")
         elif path == "/data":
             rows, apart = gen_track.apply_proposals(SHEETS, TRACKS, RADIUS)
-            listing = [{"name": n, "w": SHEETS[n].w, "h": SHEETS[n].h, "count": len(SHEETS[n].frames), "rows": rows[n], "apart": apart.get(n, 0)} for n in sorted(SHEETS)]
+            listing = [{"name": n, "w": SHEETS[n].w, "h": SHEETS[n].h, "count": len(SHEETS[n].frames), "play": SHEETS[n].play, "rows": rows[n], "apart": apart.get(n, 0)} for n in sorted(SHEETS)]
             body = {"radius": RADIUS, "sheets": listing, "corrections": gen_track.load_corrections()}
             self.reply(json.dumps(body).encode("utf-8"), "application/json")
         elif path.startswith("/sheet/") and path[7:-4] in SHEETS:

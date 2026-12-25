@@ -6,7 +6,8 @@
 # track/proposals.json holds a vision model's answers (ask_codex.py): where there is one it replaces the tracker's centre and tilt.
 # track/corrections.json holds the values set by hand in the editor (editor.py); they replace both.
 #
-# File: "WKT3", sheet count (u32), then per sheet: name (16 bytes, zero padded), canvas w, h, frame count (u16 each), 2 bytes unused,
+# File: "WKT3", sheet count (u32), then per sheet: name (16 bytes, zero padded), canvas w, h, frame count (u16 each),
+# how WA plays the sheet (u16, from the sheet's own header: 1 loops, 2 plays forward then backward within one cycle),
 # then per frame 16 bytes: flags (u8: 1 head found, 2 eyes seen, 4 eyes closed, 8 filled in from neighbouring frames, 16 set by hand,
 # 32 clipped, 64 no head to draw, 128 centre and tilt from the vision model), head radius (u8, pixels), head centre x, y (i16, 1/16 pixel, canvas coordinates),
 # tilt (i16, 1/100 degree, clockwise on screen, 0 = the standing pose), eye box left, top, right, bottom (u8 each, canvas pixels,
@@ -90,7 +91,8 @@ class Sheet:
                 offset, _, size = struct.unpack_from("<III", data, at)
                 packed.append((offset, size))
                 at += 12
-        _, _, _, self.w, self.h, count = struct.unpack_from("<HHHHHH", data, at)
+        _, _, self.play, self.w, self.h, count = struct.unpack_from("<HHHHHH", data, at)
+        self.play &= 3
         at = (at + 12 + 3) & ~3
         if count & 0x8000: count = 1
         pixels = data[at + count * 12:]
@@ -395,7 +397,7 @@ def write(sheets, tracks):
         out.write(b"WKT3" + struct.pack("<I", len(kept)))
         for name in kept:
             sheet = sheets[name]
-            out.write(name.encode("latin1")[:15].ljust(16, b"\0") + struct.pack("<HHHH", sheet.w, sheet.h, len(sheet.frames), 0))
+            out.write(name.encode("latin1")[:15].ljust(16, b"\0") + struct.pack("<HHHH", sheet.w, sheet.h, len(sheet.frames), sheet.play))
             for r in tracks[name]:
                 tilt = (r["tilt"] + 180) % 360 - 180
                 clip = r.get("clip") or [0, 0]

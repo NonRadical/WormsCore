@@ -450,7 +450,10 @@ function play() {
   if (playing) return stop();
   anchor = frame;
   $("play").classList.add("on");
-  playing = setInterval(() => { frame = (frame + 1) % current.count; paintFrame(g, frame, scale, false, false); }, 1000 / $("fps").value);
+  // A sheet with play bit 2 runs forward then backward, as WA shows it.
+  const n = current.count, cycle = current.play & 2 ? n * 2 : n;
+  let step = frame;
+  playing = setInterval(() => { step = (step + 1) % cycle; frame = step < n ? step : cycle - 1 - step; paintFrame(g, frame, scale, false, false); }, 1000 / $("fps").value);
 }
 
 $("clip").onclick = toggleClip; $("hide").onclick = toggleHidden; $("reset").onclick = reset; $("interpolate").onclick = interpolate;
