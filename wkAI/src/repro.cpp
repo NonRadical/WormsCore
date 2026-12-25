@@ -47,7 +47,7 @@ void SaveLand(const Nav::FMap& Map, const FWkNavObstacle* Obstacles, int Count, 
     unsigned Hash = 2166136261u;
     for (int Y = 0; Y < Map.H; ++Y) {
         for (int X = 0; X < Map.W; ++X) {
-            if (Map.Cells[static_cast<size_t>(Y) * Map.W + X] & Nav::ECell::Solid) Bits[static_cast<size_t>(Y) * Stride + (X >> 3)] |= static_cast<uint8_t>(1 << (X & 7));
+            if (Map.Cell(X, Y) & Nav::ECell::Solid) Bits[static_cast<size_t>(Y) * Stride + (X >> 3)] |= static_cast<uint8_t>(1 << (X & 7));
         }
     }
     for (uint8_t Byte : Bits) Hash = (Hash ^ Byte) * 16777619u;

@@ -61,6 +61,7 @@ nav.ready()                      -- true once the data matches the land as it is
 local reach = nav.reach(worm, {
     seconds      = nil,          -- default: time left in the turn; 0 = no limit
     lethal_drops = false,        -- also offer drops that hurt
+    parachute    = nil,          -- use parachute drops; default: whether the worm has a parachute
     fuel         = nil,          -- default: what the scheme gives a jet pack
     drop_at      = nil,          -- an air position where a weapon is let go, see Bombing runs
     retreat_seconds = nil,       -- with drop_at; default: the scheme's retreat time for a worm in flight
@@ -80,7 +81,7 @@ Both sets answer the same questions:
 
 | Call | Returns |
 | --- | --- |
-| `set:areas()` | Ground: `{id, need, frames, length, closed}`, `need` is `"walk"`, `"drop"`, `"jump"` or `"lethal_drop"`. Air: `{id, fuel, frames, length, closed, direct, landing}`, cheapest flight first. |
+| `set:areas()` | Ground: `{id, need, frames, length, closed}`, `need` is `"walk"`, `"drop"`, `"jump"`, `"parachute_drop"` or `"lethal_drop"`. Air: `{id, fuel, frames, length, closed, direct, landing}`, cheapest flight first. |
 | `set:spans(area)` | Stretches of standing ground: `{platform, area, x0, x1, y0, y1, frames}`. All of them without an argument. |
 | `set:spots(step)` | Standing positions every `step` columns (default 8): `{x, y, platform, area, frames}`. |
 | `set:contains(pos)` | Whether the worm can stand there in time. |
@@ -95,7 +96,9 @@ reach.ground:route(pos)  -- { {kind, from, to, frames, over}, ... }
 reach.air:route(pos)     -- { flight = {points, fuel, frames, landing}, after = { moves from the landing } }
 ```
 
-- `kind` is `"walk"`, `"drop"`, `"jump"`, `"high_jump"`, `"backflip"` or `"lethal_drop"`. `over` is set on a lethal drop: pixels over the highest drop that does not hurt.
+- `kind` is `"walk"`, `"drop"`, `"jump"`, `"high_jump"`, `"backflip"`, `"parachute_drop"` or `"lethal_drop"`. `over` is set on a lethal drop: pixels over the highest drop that does not hurt.
+- Parachute drops: a fall off a platform's end long enough to hurt, taken under a parachute, which costs no health. They are part of the ground reach of a worm that has a parachute (`reach.parachute` says whether they were used). The parachute drifts with the wind, so a drop's landing changes with it and the links are made again when the wind changes.
+- `route.has_parachute_drop` is true on a ground route with such a drop (on an air route: in the moves after the landing), so a decision maker can rate it down. `need == "parachute_drop"` marks what is only reached that way.
 - `flight.points` are the corners of the flight path, from the worm to the landing.
 
 Facts about a place:
@@ -141,6 +144,7 @@ end
 | `move.step` | `{kind, index, count}`: what it is doing now; `kind` is a route kind or `"flight"`. |
 | `move.frames` / `move.frames_left` | Frames so far, and an estimate of what is left. |
 | `move.fuel_used` | Jet pack fuel burned. |
+| `move.has_parachute_drop` | True when the plan being followed has a parachute drop. The move selects the parachute at the edge and the weapon from before once it has landed; with none left it plans again without (`reason` `"no_parachute"` if nothing else works). |
 | `move.replans` | How many times the move planned its way again (0 = every drop and jump landed where the plan said). |
 | `move.target` | Where it is going. |
 | `move:cancel()` | Stops it. The worm settles where it is; `on_done` is not called. |

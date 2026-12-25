@@ -130,13 +130,13 @@ struct FAccess {
     std::vector<FAreaAccess> Air;
 };
 //`Seconds`: how long the worm may travel, flight and ground together; negative takes the turn time, 0 is no limit.
-//`bCanTakeLethalDrops`: ground moves may use the drops that hurt (see ELinkKind::LethalFall), before or after a flight.
-FAccess Access(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, double Seconds = -1, bool bCanTakeLethalDrops = false);
+//`Drops` (bits of EDrops): ground moves may use the parachute drops and the drops that hurt, before or after a flight.
+FAccess Access(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, double Seconds = -1, unsigned Drops = EDrops::None);
 //Where the worm can end up when it flies to the air position `Via` and has `AfterFrames` from there, with no fuel counted after it.
 //That is a weapon let go of in flight: the retreat time is what is left, and the jet pack burns nothing during it.
 //`Flight` is then the search from `Via` and the times in `AirReach` and `Air` count from the worm's start; `Reach` and `Ground` are left empty.
 //0 when the worm can fly to `Via`, and `ToVia` gets that flight; 1 when a worm does not fit at `Via`, 2 when the fuel or `Seconds` do not get it there.
-int AccessVia(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, FPoint Via, double Seconds, int AfterFrames, bool bCanTakeLethalDrops, FAccess* Out,
+int AccessVia(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, FPoint Via, double Seconds, int AfterFrames, unsigned Drops, FAccess* Out,
                FFlightPlan* ToVia);
 
 }

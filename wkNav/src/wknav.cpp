@@ -36,7 +36,7 @@ const DWORD WorldCameraX = 0x8CEC, WorldCameraY = 0x8CF0;
 const DWORD DisplayW = 0x3548, DisplayH = 0x354C;
 const DWORD LandscapeGrid = 0x914;
 const DWORD GridBits = 0x8, GridBpp = 0xC, GridStride = 0x10, GridW = 0x14, GridH = 0x18;
-const DWORD CollisionGravity = 0x22C, CollisionLayers = 0x28, LayerSize = 0x10, LayerCount = 0x8, LayerItems = 0xC;
+const DWORD CollisionGravity = 0x22C, CollisionWind = 0x230, CollisionLayers = 0x28, LayerSize = 0x10, LayerCount = 0x8, LayerItems = 0xC;
 const DWORD EntityMask = 0x34; //Bit per collision layer the entity is stopped by.
 const DWORD EntityKind = 0x20, EntityX = 0x84, EntityY = 0x88, EntityShape = 0xDC, WormTurn = 0x104, WormTeam = 0xFC, WormIndex = 0x100;
 const DWORD ShapeMasked = 0x4, ShapeW = 0xC, ShapeH = 0x10, ShapeCx = 0x14, ShapeCy = 0x18, ShapeGrids = 0x1C;
@@ -76,7 +76,7 @@ const char* const OptionDebug = "debug"; //Overlay mode at start: 0 off, 1 on, 2
 const int TileSize = 2048;
 
 //Colours of the shapes drawn over the level picture (ARGB); the picture's own are in paint.h.
-const DWORD ColorAllJumps = 0x90FFA040, ColorDrop = 0xE0D0D0D0, ColorLethalDrop = 0xE0FF4030, ColorVertex = 0xFFFFFFFF;
+const DWORD ColorAllJumps = 0x90FFA040, ColorDrop = 0xE0D0D0D0, ColorLethalDrop = 0xE0FF4030, ColorChuteDrop = 0xE040D0FF, ColorVertex = 0xFFFFFFFF;
 const DWORD ColorReach[3] = {0xFF60FF40, 0xFFFFF030, 0xFFFF7018}; //Walking only, needs a drop, needs a jump.
 const DWORD ColorSeen = 0xFF30E040, ColorHidden = 0xFFFF3030, ColorEye = 0xFFFFFFFF; //Mode 5: ground an enemy sees, ground none sees, the enemies.
 const DWORD ColorWorm = 0xFFFFFFFF;
@@ -138,7 +138,7 @@ struct FView {
     BYTE* World;
     BYTE* Bits;
     int Stride, W, H, Bpp;
-    int Water, Gravity;
+    int Water, Gravity, Wind;
     long CameraX, CameraY; //16.16 world position shown at the middle of the frame.
     int LogicalW, LogicalH;
     BYTE* LandShape;
@@ -178,6 +178,7 @@ bool ReadView(FView* Out) {
         if (V.Stride < (V.Bpp == 1 ? (V.W + 7) / 8 : V.W)) return false;
         V.Water = Field<int>(V.World, WorldWater);
         V.Gravity = Field<int>(Collision, CollisionGravity);
+        V.Wind = Field<int>(Collision, CollisionWind);
         V.CameraX = Field<long>(V.World, WorldCameraX);
         V.CameraY = Field<long>(V.World, WorldCameraY);
         BYTE* Weapons = Field<BYTE*>(V.World, WorldWeapons);
@@ -296,7 +297,7 @@ bool SameBits(const FView& V, const BYTE* Copy) {
     }
 }
 
-//Set the land bits an obstacle's mask covers; false when its shape cannot be read.
+//Set the land bits an obstacle's mask covers (`Bits` is row 0, with the sky rows before it); false when its shape cannot be read.
 bool Stamp(const FObstacle& O, BYTE* Bits, int Stride, int W, int H, int Bpp) {
     __try {
         BYTE* Shape = O.Shape;
@@ -308,12 +309,13 @@ bool Stamp(const FObstacle& O, BYTE* Bits, int Stride, int W, int H, int Bpp) {
         int MaskStride = Field<int>(Grid, GridStride);
         for (int My = 0; My < Sh; ++My) {
             int Y = O.Y - Cy + My;
-            if (Y < 0 || Y >= H) continue;
+            if (Y < -Nav::FMap::Sky || Y >= H) continue;
+            BYTE* Row = Bits + static_cast<ptrdiff_t>(Y) * Stride;
             for (int Mx = 0; Mx < Sw; ++Mx) {
                 int X = O.X - Cx + Mx;
                 if (X < 0 || X >= W || !((Mask[My * MaskStride + (Mx >> 3)] >> (Mx & 7)) & 1)) continue;
-                if (Bpp == 1) Bits[static_cast<size_t>(Y) * Stride + (X >> 3)] |= static_cast<BYTE>(1 << (X & 7));
-                else Bits[static_cast<size_t>(Y) * Stride + X] = 1;
+                if (Bpp == 1) Row[X >> 3] |= static_cast<BYTE>(1 << (X & 7));
+                else Row[X] = 1;
             }
         }
         return true;
@@ -416,6 +418,7 @@ struct FBuilt {
     std::vector<uint32_t> AirImage, PortalImage; //Layers over Image for modes 3 and 4.
     double Ms = 0, AirMs = 0;
     int AirRecut = -1;                      //Tiles of the air mesh cut again, -1 for a whole build.
+    bool bWindOnly = false;                 //Only the wind changed: the build before with its parachute links made again.
     std::shared_ptr<const FBuilt> Previous; //The build before, for the worker to carry the air mesh over.
 };
 
@@ -423,10 +426,16 @@ std::mutex FinishedLock;
 std::unique_ptr<FBuilt> Finished;
 std::atomic<bool> bBuilding{false};
 
+//Bytes of sky rows in front of row 0 in a build's stamped bits.
+size_t SkyBytes(const FBuilt& B) {
+    return static_cast<size_t>(Nav::FMap::Sky) * B.Stride;
+}
+
 void BuildWorker(std::unique_ptr<FBuilt> Job) {
     auto Start = std::chrono::steady_clock::now();
     Nav::FGrid Grid;
-    Grid.Bits = Job->Bits.data();
+    Grid.Bits = Job->Bits.data() + SkyBytes(*Job);
+    Grid.Sky = Nav::FMap::Sky;
     Grid.Stride = Job->Stride;
     Grid.W = Job->W;
     Grid.H = Job->H;
@@ -443,9 +452,9 @@ void BuildWorker(std::unique_ptr<FBuilt> Job) {
     if (bCarry) {
         Job->Air = Old->Air;
         int X0 = Job->W, Y0 = Job->H, X1 = -1, Y1 = -1;
-        for (int Y = 0; Y < Job->H; ++Y) {
-            const BYTE* A = &Job->Bits[static_cast<size_t>(Y) * Job->Stride];
-            const BYTE* B = &Old->Bits[static_cast<size_t>(Y) * Job->Stride];
+        for (int Y = -Nav::FMap::Sky; Y < Job->H; ++Y) {
+            const BYTE* A = &Job->Bits[static_cast<size_t>(Y + Nav::FMap::Sky) * Job->Stride];
+            const BYTE* B = &Old->Bits[static_cast<size_t>(Y + Nav::FMap::Sky) * Job->Stride];
             if (memcmp(A, B, Job->Stride) == 0) continue;
             int First = 0, Last = Job->Stride - 1;
             while (A[First] == B[First]) ++First;
@@ -482,6 +491,27 @@ void BuildWorker(std::unique_ptr<FBuilt> Job) {
     bBuilding = false;
 }
 
+//The wind changes every turn and only the parachute links depend on it: a copy of the data with those made again.
+void WindWorker(std::shared_ptr<const FBuilt> Old, int Wind) {
+    auto Start = std::chrono::steady_clock::now();
+    std::unique_ptr<FBuilt> Job(new FBuilt(*Old));
+    Job->Previous.reset();
+    Job->Rules.Wind = Wind;
+    Job->Map.SetWind(Wind);
+    Job->bWindOnly = true;
+    Job->Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Start).count();
+    {
+        std::lock_guard<std::mutex> Hold(FinishedLock);
+        Finished = std::move(Job);
+    }
+    bBuilding = false;
+}
+
+void StartWind(std::shared_ptr<const FBuilt> Old, int Wind) {
+    bBuilding = true;
+    std::thread(WindWorker, std::move(Old), Wind).detach();
+}
+
 bool bReportedBody = false;
 
 void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
@@ -494,10 +524,11 @@ void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
     Job->Bpp = V.Bpp;
     Job->Land.resize(static_cast<size_t>(V.Stride) * V.H);
     if (!CopyBits(V, Job->Land.data())) return;
-    Job->Bits = Job->Land;
+    Job->Bits.assign(SkyBytes(*Job), 0);
+    Job->Bits.insert(Job->Bits.end(), Job->Land.begin(), Job->Land.end());
     Job->Obstacles.assign(V.Obstacles, V.Obstacles + V.ObstacleCount);
     for (const FObstacle& O : Job->Obstacles) {
-        Stamp(O, Job->Bits.data(), V.Stride, V.W, V.H, V.Bpp);
+        Stamp(O, Job->Bits.data() + SkyBytes(*Job), V.Stride, V.W, V.H, V.Bpp);
         Job->Stamped.push_back(Describe(O));
         const FWkNavObstacle& Box = Job->Stamped.back();
         Job->Rules.Solids.push_back({Box.Left, Box.Top, Box.Right, Box.Bottom});
@@ -510,6 +541,7 @@ void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
     else Job->Body = Nav::DefaultBody();
     Job->Rules.Gravity = V.Gravity > 0 && V.Gravity < 0x80000 ? V.Gravity : Job->Rules.Gravity;
     Job->Rules.WaterY = V.Water;
+    Job->Rules.Wind = V.Wind;
     Job->Rules.Hazards.assign(V.Hazards, V.Hazards + V.HazardCount);
     if (V.TurnSeconds >= 0) Job->Rules.TurnSeconds = V.TurnSeconds;
     bool bOwnJumps = true;
@@ -664,6 +696,24 @@ void AddDrop(const Nav::FMap& Map, const Nav::FLink& Link, DWORD Color, std::vec
     Trail.Finish(X, Top, X, Bottom);
 }
 
+//A parachute drop: straight down to where it opens, then the drift to the landing.
+void AddChute(const Nav::FMap& Map, const Nav::FLink& Link, DWORD Color, std::vector<FShape>& Out) {
+    Nav::FPoint Landing, Open;
+    int Frames = 0;
+    std::vector<Nav::FPoint> Path;
+    if (!Map.Chute(Link.X0 + Link.Dir, Link.Y0, &Landing, &Frames, &Open, &Path)) return;
+    Path.push_back(Landing);
+    const float Lift = Foot(Map) + 0.5f;
+    FTrail Trail = {Out, DropSpacing, LinkWidth, Color};
+    Trail.Since = DropSpacing / 2;
+    float X = Link.X0 + Link.Dir + 0.5f, Y = Link.Y0 + Lift;
+    for (const Nav::FPoint& P : Path) {
+        Trail.Segment(X, Y, P.X + 0.5f, P.Y + Lift);
+        X = P.X + 0.5f;
+        Y = P.Y + Lift;
+    }
+}
+
 //A jump: the path of the worm's feet, with arrows from take-off to landing.
 void AddJump(const Nav::FMap& Map, const Nav::FLink& Link, DWORD Color, std::vector<FShape>& Out) {
     std::vector<Nav::FPoint> Path;
@@ -692,6 +742,8 @@ void UpdateLevelShapes() {
     for (const Nav::FLink& Link : Map.Links)
         if ((Link.Kind == Nav::ELinkKind::Fall || Link.Kind == Nav::ELinkKind::LethalFall) && !Map.Platforms[Link.From].bWet)
             AddDrop(Map, Link, Link.Kind == Nav::ELinkKind::Fall ? ColorDrop : ColorLethalDrop, LevelShapes);
+    for (const Nav::FLink& Link : Map.Links)
+        if (Link.Kind == Nav::ELinkKind::Parachute && !Map.Platforms[Link.From].bWet) AddChute(Map, Link, ColorChuteDrop, LevelShapes);
     //Ground by the water or in a hazard zone has no mesh: it is only there for a worm that already stands on it.
     for (const Nav::FEdge& Edge : Map.Edges)
         if (!Map.Platforms[Edge.Platform].bWet) LevelShapes.push_back({EShapeKind::Line, Edge.X0 + 0.5f, Edge.Y0 + Lift, Edge.X1 + 0.5f, Edge.Y1 + Lift, MeshWidth, Nav::AreaColor(Map, Edge.Area)});
@@ -862,6 +914,12 @@ void SelfCheck(const FView& V) {
 void LogBuild() {
     const Nav::FMap& Map = Current->Map;
     int Standing = 0, Kinds[Nav::ELinkKind::Count] = {}, Closed = 0, Largest = 0;
+    if (Current->bWindOnly) {
+        int Chutes = 0;
+        for (const Nav::FLink& Link : Map.Links) Chutes += Link.Kind == Nav::ELinkKind::Parachute;
+        Logf("wind %.4f: %d parachute drops made again in %.1f ms", Map.Rules.Wind / 65536.0, Chutes, Current->Ms);
+        return;
+    }
     for (BYTE Cell : Map.Cells)
         if (Cell & Nav::ECell::Stand) ++Standing;
     for (const Nav::FLink& Link : Map.Links) ++Kinds[Link.Kind];
@@ -871,9 +929,9 @@ void LogBuild() {
     }
     int Mines = 0;
     for (const Nav::FHazard& Z : Current->Rules.Hazards) Mines += Z.bDiamond;
-    Logf("built %dx%d with %d obstacles and %d hazard zones (%d mines, the rest flames) in %.1f ms: %d standing cells, %d platforms, %d edges, %d areas (%d closed, largest %d px), links: %d step, %d drop, %d jump, %d high jump, %d backflip, %d lethal drop; safe drop %d px",
+    Logf("built %dx%d with %d obstacles and %d hazard zones (%d mines, the rest flames) in %.1f ms: %d standing cells, %d platforms, %d edges, %d areas (%d closed, largest %d px), links: %d step, %d drop, %d jump, %d high jump, %d backflip, %d lethal drop, %d parachute drop (wind %.4f); safe drop %d px",
          Map.W, Map.H, static_cast<int>(Current->Obstacles.size()), static_cast<int>(Current->Rules.Hazards.size()), Mines, Current->Ms, Standing, static_cast<int>(Map.Platforms.size()), static_cast<int>(Map.Edges.size()), static_cast<int>(Map.Areas.size()), Closed, Largest,
-         Kinds[Nav::ELinkKind::Walk], Kinds[Nav::ELinkKind::Fall], Kinds[Nav::ELinkKind::Jump], Kinds[Nav::ELinkKind::JumpUp], Kinds[Nav::ELinkKind::Backflip], Kinds[Nav::ELinkKind::LethalFall], Map.MaxFall);
+         Kinds[Nav::ELinkKind::Walk], Kinds[Nav::ELinkKind::Fall], Kinds[Nav::ELinkKind::Jump], Kinds[Nav::ELinkKind::JumpUp], Kinds[Nav::ELinkKind::Backflip], Kinds[Nav::ELinkKind::LethalFall], Kinds[Nav::ELinkKind::Parachute], Map.Rules.Wind / 65536.0, Map.MaxFall);
     const Nav::FAirMesh& Air = Current->Air;
     if (Current->AirRecut < 0)
         Logf("air mesh built in %.1f ms: %d rectangles, %d portals in %d tiles", Current->AirMs, static_cast<int>(Air.Rects.size()), static_cast<int>(Air.Portals.size()), Air.Cols * Air.Rows);
@@ -1078,7 +1136,12 @@ void Frame(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
     bool bFresh = bFits && SameBits(V, Current->Land.data()) && static_cast<int>(Current->Obstacles.size()) == V.ObstacleCount
                  && std::equal(Current->Obstacles.begin(), Current->Obstacles.end(), V.Obstacles)
                  && static_cast<int>(Current->Rules.Hazards.size()) == V.HazardCount && std::equal(Current->Rules.Hazards.begin(), Current->Rules.Hazards.end(), V.Hazards);
-    if (!bFresh && !bBuilding) StartBuild(V, bFits ? Current : nullptr);
+    const bool bWind = bFits && Current->Rules.Wind != V.Wind;
+    if (!bBuilding) {
+        if (!bFresh) StartBuild(V, bFits ? Current : nullptr);
+        else if (bWind) StartWind(Current, V.Wind);
+    }
+    bFresh = bFresh && !bWind;
     bDataFresh = bFresh;
     if (!Current) return;
     if (DebugMode <= 0) {

@@ -110,7 +110,7 @@ struct FLuaReach {
     int WormId = -1; //The worm the reach was made for, -1 when it was made for a bare position.
     int X = 0, Y = 0;
     double Seconds = -1;
-    bool bLethal = false;
+    unsigned Drops = Nav::EDrops::None; //The drops over the safe height it may use: with the parachute, and bare.
     Nav::FJetpack Jet;
     Nav::FReach Ground;
     bool bAirDone = false;
@@ -127,11 +127,11 @@ struct FLuaReach {
         if (bAirDone) return;
         bAirDone = true;
         if (!bDrop) {
-            Access = Nav::Access(*Snap->Map, *Snap->Air, X, Y, Jet, Seconds, bLethal);
+            Access = Nav::Access(*Snap->Map, *Snap->Air, X, Y, Jet, Seconds, Drops);
             return;
         }
         int After = static_cast<int>(RetreatSeconds * Map().Rules.Fps * RetreatPlanPercent / 100);
-        int Result = Nav::AccessVia(*Snap->Map, *Snap->Air, X, Y, Jet, Drop, Seconds, After, bLethal, &Access, &ToDrop);
+        int Result = Nav::AccessVia(*Snap->Map, *Snap->Air, X, Y, Jet, Drop, Seconds, After, Drops, &Access, &ToDrop);
         bDropReached = Result == 0;
         DropProblem = Result == 1 ? "blocked" : Result == 2 ? "out_of_range" : "";
     }
@@ -258,6 +258,7 @@ const char* KindName(int Kind) {
     case Nav::ELinkKind::JumpUp: return "high_jump";
     case Nav::ELinkKind::Backflip: return "backflip";
     case Nav::ELinkKind::LethalFall: return "lethal_drop";
+    case Nav::ELinkKind::Parachute: return "parachute_drop";
     default: return "walk";
     }
 }
@@ -276,7 +277,8 @@ int NavReady(lua_State* L) {
     return 1;
 }
 
-//nav.reach(worm, {seconds=, lethal_drops=, fuel=, drop_at=, retreat_seconds=}).
+//nav.reach(worm, {seconds=, lethal_drops=, parachute=, fuel=, drop_at=, retreat_seconds=}).
+//A worm with a parachute uses the parachute drops as ground moves unless parachute = false.
 //With drop_at (an air position) the air set is where the worm can end up after flying there and letting a weapon go.
 int NavReach(lua_State* L) {
     int X = 0, Y = 0;
@@ -285,6 +287,8 @@ int NavReach(lua_State* L) {
     double Seconds = TurnSecondsLeft();
     if (Seconds <= 0) Seconds = -1;
     bool bLethal = false;
+    BYTE* Entity = WormById(ToWormId(L, 1));
+    bool bChute = Entity && Game::Ammo(Entity, Game::WeaponParachute) != 0;
     double Fuel = -1, Retreat = RetreatSeconds(true);
     bool bDrop = false;
     int DropX = 0, DropY = 0;
@@ -298,7 +302,8 @@ int NavReach(lua_State* L) {
         lua_getfield(L, 2, "lethal_drops");
         bLethal = lua_toboolean(L, -1) != 0;
         if (lua_getfield(L, 2, "fuel") == LUA_TNUMBER) Fuel = lua_tonumber(L, -1);
-        lua_pop(L, 3);
+        if (lua_getfield(L, 2, "parachute") == LUA_TBOOLEAN) bChute = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 4);
     }
     FSnapshot* Snapshot = TakeSnapshot(L);
     FLuaReach* Reach = new (lua_newuserdatauv(L, sizeof(FLuaReach), 1)) FLuaReach;
@@ -309,13 +314,13 @@ int NavReach(lua_State* L) {
     Reach->X = X;
     Reach->Y = Y;
     Reach->Seconds = Seconds;
-    Reach->bLethal = bLethal;
+    Reach->Drops = (bLethal ? Nav::EDrops::Lethal : 0u) | (bChute ? Nav::EDrops::Parachute : 0u);
     Reach->bDrop = bDrop;
     Reach->Drop = {DropX, DropY};
     Reach->RetreatSeconds = Retreat < 0 ? 0 : Retreat;
     Reach->Jet = Snapshot->Jet;
     if (Fuel >= 0) Reach->Jet.Fuel = static_cast<int>(Fuel * 65536);
-    Reach->Ground = Nav::Reach(Reach->Map(), X, Y, Seconds, bLethal);
+    Reach->Ground = Nav::Reach(Reach->Map(), X, Y, Seconds, Reach->Drops);
     //Holds the two sets once they are asked for.
     lua_createtable(L, 0, 2);
     lua_setiuservalue(L, -2, 1);
@@ -344,6 +349,7 @@ int ReachIndex(lua_State* L) {
     bool bGround = strcmp(Key, "ground") == 0, bAir = strcmp(Key, "air") == 0;
     if (!bGround && !bAir) {
         if (strcmp(Key, "has_air") == 0) lua_pushcfunction(L, ReachHasAir);
+        else if (strcmp(Key, "parachute") == 0) lua_pushboolean(L, (Reach->Drops & Nav::EDrops::Parachute) != 0);
         else if (strcmp(Key, "drop") == 0 && Reach->bDrop) {
             //reach.drop: the flight to the drop point {x, y, frames, fuel, retreat_frames}, or nil when the worm cannot fly there.
             Reach->NeedAir();
@@ -566,8 +572,18 @@ bool Trace(const Nav::FMap& Map, const Nav::FReach& Reach, int Platform, int X, 
     return false;
 }
 
+//True when one of the moves is a drop under the parachute.
+bool HasChute(const std::vector<FMove>& Moves) {
+    for (const FMove& Move : Moves)
+        if (Move.Kind == Nav::ELinkKind::Parachute) return true;
+    return false;
+}
+
+//The list of moves; the list itself says has_parachute_drop.
 void PushMoves(lua_State* L, const std::vector<FMove>& Moves) {
-    lua_createtable(L, static_cast<int>(Moves.size()), 0);
+    lua_createtable(L, static_cast<int>(Moves.size()), 1);
+    lua_pushboolean(L, HasChute(Moves));
+    lua_setfield(L, -2, "has_parachute_drop");
     for (size_t I = 0; I < Moves.size(); ++I) {
         lua_createtable(L, 0, 5);
         lua_pushstring(L, KindName(Moves[I].Kind));
@@ -583,8 +599,8 @@ void PushMoves(lua_State* L, const std::vector<FMove>& Moves) {
 }
 
 //set:route(pos): how to get there, or nil.
-//Ground: a list of moves {kind, from, to, frames}.
-//Air: {flight = {points, fuel, frames, landing}, after = moves on the ground from the landing}.
+//Ground: a list of moves {kind, from, to, frames}, with has_parachute_drop.
+//Air: {flight = {points, fuel, frames, landing}, after = moves on the ground from the landing, has_parachute_drop}.
 int SetRoute(lua_State* L) {
     FLuaSet* Set = CheckSet(L, 1);
     FLuaReach* Reach = Set->Reach;
@@ -610,7 +626,7 @@ int SetRoute(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    lua_createtable(L, 0, 2);
+    lua_createtable(L, 0, 3);
     lua_createtable(L, 0, 4);
     lua_createtable(L, static_cast<int>(Plan.Path.size()), 0);
     for (size_t I = 0; I < Plan.Path.size(); ++I) {
@@ -631,6 +647,8 @@ int SetRoute(lua_State* L) {
     lua_setfield(L, -2, "flight");
     PushMoves(L, Moves);
     lua_setfield(L, -2, "after");
+    lua_pushboolean(L, HasChute(Moves));
+    lua_setfield(L, -2, "has_parachute_drop");
     return 1;
 }
 
@@ -676,7 +694,7 @@ int SetMoveTo(lua_State* L) {
             Plan.Flight.push_back(Flight.Path[I].Y / 2.0f + 0.5f);
         }
     }
-    return StartMove(L, Worm, Plan, Reach->bLethal, 3);
+    return StartMove(L, Worm, Plan, Reach->Drops, 3);
 }
 
 //nav.stand(pos): the standing position at or near a point in its column, or nil.
@@ -933,7 +951,7 @@ int SeenAt(lua_State* L) {
 }
 }
 
-int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, const Nav::FBans* Bans) {
+int PlanGround(int X, int Y, int ToX, int ToY, unsigned Drops, FMovePlan* Plan, const Nav::FBans* Bans) {
     if (!FindNav() || Request() != 1) return 1;
     const char* Why = "";
     FSnapshot* Snapshot = TrySnapshot(&Why);
@@ -943,7 +961,7 @@ int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, co
     int Platform = -1;
     if (!SnapToGround(Map, ToX, ToY, &Platform)) return 2;
     double Seconds = TurnSecondsLeft();
-    Nav::FReach Reach = Nav::Reach(Map, X, Y, Seconds <= 0 ? -1 : Seconds, bLethal, Bans);
+    Nav::FReach Reach = Nav::Reach(Map, X, Y, Seconds <= 0 ? -1 : Seconds, Drops, Bans);
     std::vector<FMove> Moves;
     Nav::FPoint Origin = {0, 0};
     if (FLuaReach::FramesIn(Reach, Map, Platform, ToX) < 0 || !Trace(Map, Reach, Platform, ToX, Moves, &Origin)) return 2;
@@ -991,11 +1009,11 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
     static unsigned LooseFrame = ~0u;
     const Nav::FMap& Map = *Snapshot->Map;
     //The memo lasts as long as its map: the snapshot is held so that no later map can sit at the same address.
-    if (!MemoOf || MemoOf->Map != &Map || Memo.size() != Map.Cells.size()) {
+    if (!MemoOf || MemoOf->Map != &Map || Memo.size() != static_cast<size_t>(Map.W) * Map.H) {
         Drop(MemoOf);
         MemoOf = Snapshot;
         ++Snapshot->Users;
-        Memo.assign(Map.Cells.size(), 0);
+        Memo.assign(static_cast<size_t>(Map.W) * Map.H, 0);
     }
     if (LooseFrame != FrameNumber()) {
         LooseFrame = FrameNumber();
@@ -1004,7 +1022,7 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
         AddLoose(L, "mines", 4, 3, Loose);
     }
     Shot::FLand Land;
-    Land.Cells = Map.Cells.data();
+    Land.Cells = Map.Cells.data() + Map.Index(0, 0);
     Land.W = Map.W;
     Land.H = Map.H;
     Land.Memo = Memo.data();
@@ -1133,7 +1151,7 @@ int NavSolid(lua_State* L) {
     FSnapshot* Snapshot = TakeSnapshot(L);
     FHold Hold(Snapshot);
     const Nav::FMap& Map = *Snapshot->Map;
-    lua_pushboolean(L, X >= 0 && Y >= 0 && X < Map.W && Y < Map.H && (Map.Cells[static_cast<size_t>(Y) * Map.W + X] & Nav::ECell::Solid) != 0);
+    lua_pushboolean(L, (Map.Cell(X, Y) & Nav::ECell::Solid) != 0);
     return 1;
 }
 

@@ -27,10 +27,10 @@ struct FMovePlan {
 
 //Plans ground moves from one standing position to another on the land as it is now, within the turn time left.
 //0 planned, 1 the data is not ready, 2 no way there.
-int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, const Nav::FBans* Bans = nullptr);
+int PlanGround(int X, int Y, int ToX, int ToY, unsigned Drops, FMovePlan* Plan, const Nav::FBans* Bans = nullptr);
 
 //Starts a move for the worm and pushes its handle; the options table (or nothing) is at OptionsIndex.
-int StartMove(lua_State* L, BYTE* Worm, const FMovePlan& Plan, bool bLethal, int OptionsIndex);
+int StartMove(lua_State* L, BYTE* Worm, const FMovePlan& Plan, unsigned Drops, int OptionsIndex);
 //Pushes a handle that has already failed.
 int FailedMove(lua_State* L, const char* Reason, int OptionsIndex);
 //Once a frame for the worm with the turn, from the input hook: presses the keys.

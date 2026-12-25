@@ -334,6 +334,53 @@ int main(int Argc, char** Argv) {
             Bad += Wrong;
             printf("lethal drops: %d links; from %d of %d platforms they add places to get to; %d problems\n", Lethal, More, Starts, Wrong);
         }
+        //Parachute drops: made again for a wind they match a whole build with it, leave the other links alone, land on dry ground and only add places.
+        for (double Wind : {0.0, 0.1, -0.28, 0.28}) {
+            const int W16 = static_cast<int>(Wind * 65536);
+            Nav::FMap Windy = Map;
+            auto Began = std::chrono::steady_clock::now();
+            Windy.SetWind(W16);
+            double WindMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Began).count();
+            Nav::FRules WindRules = Rules;
+            WindRules.Wind = W16;
+            Nav::FMap Whole;
+            Whole.Build(Grid, Nav::DefaultBody(), WindRules);
+            int Wrong = 0, Chutes = 0, Others = 0, Drift = 0;
+            if (Whole.Links.size() != Windy.Links.size()) ++Wrong;
+            for (size_t I = 0; I < Windy.Links.size() && I < Whole.Links.size(); ++I) {
+                const Nav::FLink& A = Windy.Links[I];
+                const Nav::FLink& B = Whole.Links[I];
+                if (A.Kind != B.Kind || A.X0 != B.X0 || A.Y0 != B.Y0 || A.X1 != B.X1 || A.Y1 != B.Y1 || A.From != B.From || A.To != B.To || A.Frames != B.Frames) ++Wrong;
+            }
+            for (const Nav::FLink& Link : Windy.Links) {
+                if (Link.Kind != Nav::ELinkKind::Parachute) {
+                    ++Others;
+                    continue;
+                }
+                ++Chutes;
+                const Nav::FPlatform& From = Windy.Platforms[Link.From];
+                if (Link.X0 != From.X0 && Link.X0 != From.X0 + From.Count - 1) ++Wrong;
+                if (Windy.Platforms[Link.To].bWet || Windy.Platform(Link.X1, Link.Y1) != Link.To || Link.Y1 - Link.Y0 <= Windy.MaxFall) ++Wrong;
+                if (W16 == 0 && Link.X1 != Link.X0 + Link.Dir) ++Wrong;
+                Drift = std::max(Drift, abs(Link.X1 - Link.X0));
+            }
+            int Plain = 0;
+            for (const Nav::FLink& Link : Map.Links) Plain += Link.Kind != Nav::ELinkKind::Parachute;
+            if (Plain != Others) ++Wrong;
+            int More = 0;
+            for (int Id = 0; Id < static_cast<int>(Windy.Platforms.size()); ++Id) {
+                const Nav::FPlatform& P = Windy.Platforms[Id];
+                Nav::FReach Safe = Nav::Reach(Windy, P.X0, Windy.PlatformY(P, P.X0), 0), With = Nav::Reach(Windy, P.X0, Windy.PlatformY(P, P.X0), 0, Nav::EDrops::Parachute);
+                if (With.Reached < Safe.Reached) ++Wrong;
+                More += With.Reached > Safe.Reached;
+                for (int To = 0; To < static_cast<int>(Windy.Platforms.size()); ++To) {
+                    if (Safe.Via[To] != -2 && With.Need[To] != Safe.Need[To]) ++Wrong;
+                    if (Safe.Via[To] == -2 && With.Via[To] != -2 && With.Need[To] != Nav::ELinkKind::Parachute) ++Wrong;
+                }
+            }
+            Bad += Wrong;
+            printf("parachute drops at wind %5.2f: %d links made in %.2f ms, furthest %d px across; from %d platforms they add places; %d problems\n", Wind, Chutes, WindMs, Drift, More, Wrong);
+        }
         Nav::FAccess Usual = Nav::Access(Map, Air, Sx, Sy, Jet), Turn = Nav::Access(Map, Air, Sx, Sy, Jet, Map.Rules.TurnSeconds);
         if (Usual.Reach.Limit != Map.Rules.TurnSeconds * Map.Rules.Fps || Usual.Air.size() != Turn.Air.size() || Usual.Reach.Reached != Turn.Reach.Reached) ++Bad;
     }
@@ -401,6 +448,47 @@ int main(int Argc, char** Argv) {
         }
         Bad += Differ;
         printf("12 holes blown: %d tiles recut in all, %.2f ms a hole; %d of the updated meshes differ from a full build\n", Recut, UpdateMs / 12, Differ);
+    }
+    //Land against the top of the map: a worm stands on it above row 0, and a body stamped up there takes that ground away.
+    {
+        const int Sky = Nav::FMap::Sky, Slab = 200;
+        std::vector<uint8_t> Land(static_cast<size_t>(Sky) * Grid.Stride, 0);
+        Land.insert(Land.end(), Bits.begin(), Bits.end());
+        Nav::FGrid Topped = Grid;
+        Topped.Bits = Land.data() + static_cast<size_t>(Sky) * Grid.Stride;
+        Topped.Sky = Sky;
+        auto Set = [&](int X, int Y) { Land[static_cast<size_t>(Y + Sky) * Grid.Stride + (X >> 3)] |= static_cast<uint8_t>(1 << (X & 7)); };
+        int At = -1;
+        for (int X = 40; X + Slab + 40 < Map.W && At < 0; X += 20) {
+            bool bClear = true;
+            for (int Y = 0; Y < 40 && bClear; ++Y)
+                for (int Dx = -30; Dx < Slab + 30 && bClear; Dx += 2) bClear = !Grid.Solid(X + Dx, Y);
+            if (bClear) At = X;
+        }
+        int SkyProblems = At < 0 || Grid.Bpp != 1;
+        if (!SkyProblems) {
+            for (int Y = 0; Y < 6; ++Y)
+                for (int X = At; X < At + Slab; ++X) Set(X, Y);
+            Nav::FMap Top;
+            Top.Build(Topped, Nav::DefaultBody(), Rules);
+            int StandY = 0;
+            while (StandY > -Sky && !(Top.Cell(At + Slab / 2, StandY) & Nav::ECell::Stand)) --StandY;
+            int Id = Top.Platform(At + Slab / 2, StandY);
+            if (StandY >= 0 || Id < 0 || Top.Platforms[Id].Count < Slab - 20) ++SkyProblems;
+            Nav::FReach From = Nav::Reach(Top, At + 30, StandY, 0);
+            if (Id < 0 || From.FramesAt(Top, Id, At + Slab - 30) < 0) ++SkyProblems;
+            int Length = Id < 0 ? 0 : Top.Platforms[Id].Count;
+            for (int Y = StandY - 8; Y <= StandY + 7; ++Y)
+                for (int X = At + Slab / 2 - 5; X <= At + Slab / 2 + 5; ++X) Set(X, Y);
+            Nav::FMap Split;
+            Split.Build(Topped, Nav::DefaultBody(), Rules);
+            int Left = Split.Platform(At + 30, StandY), Right = Split.Platform(At + Slab - 30, StandY);
+            if (Left < 0 || Right < 0 || Left == Right || (Split.Cell(At + Slab / 2, StandY) & Nav::ECell::Free)) ++SkyProblems;
+            printf("land at the top of the map: slab at x %d, worm stands at y %d on a platform %d px long, split in two by a body stamped above row 0: %s\n", At, StandY, Length,
+                   Left != Right && Left >= 0 && Right >= 0 ? "yes" : "no");
+        }
+        printf("  %d problems\n", SkyProblems);
+        Bad += SkyProblems;
     }
     printf("%s\n", Bad ? "PROBLEMS FOUND" : "all checks passed");
 

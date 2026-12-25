@@ -31,15 +31,15 @@ int Mul16(int A, int B) {
 
 //True when no land lies in columns Left..Right of row Y; anything outside the map is open.
 bool FMap::SpanOpen(int Left, int Right, int Y) const {
-    if (Y < 0 || Y >= H) return true;
+    if (Y < -Sky || Y >= H) return true;
     if (Left < 0) Left = 0;
     if (Right >= W) Right = W - 1;
     if (Left > Right) return true;
-    return Run[static_cast<size_t>(Y + Pad) * Pw + Left + Pad] >= Right - Left + 1;
+    return Run[static_cast<size_t>(Y + Sky + Pad) * Pw + Left + Pad] >= Right - Left + 1;
 }
 
 bool FMap::IsFree(int X, int Y) const {
-    if (X >= 0 && Y >= 0 && X < W && Y < H) return (Cells[static_cast<size_t>(Y) * W + X] & ECell::Free) != 0;
+    if (X >= 0 && Y >= -Sky && X < W && Y < H) return (Cells[Index(X, Y)] & ECell::Free) != 0;
     for (const FBodyRow& Row : Body.Rows)
         if (!SpanOpen(X + Row.Left, X + Row.Right, Y + Row.Dy)) return false;
     return true;
@@ -186,6 +186,88 @@ bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FP
     return false;
 }
 
+//The fall is flown as the game steps a worm: free until the hurting speed, then under the parachute.
+//Land to the side stops the drift and the worm sinks on along it.
+bool FMap::Chute(int X0, int Y0, FPoint* Landing, int* Frames, FPoint* Open, std::vector<FPoint>* Path) const {
+    int X = X0 * 0x10000 + 0x8000, Y = Y0 * 0x10000, Vx = 0, Vy = 0;
+    bool bOpen = false;
+    bool bInHazard = (Cell(X0, Y0) & ECell::Hazard) != 0;
+    for (int Frame = 1; Frame < Rules.ChuteFrames; ++Frame) {
+        if (bOpen) {
+            Vx = Mul16(Vx + Rules.Wind, Rules.ChuteKeep);
+            Vy = Mul16(Vy + Rules.Gravity, Rules.ChuteKeep);
+        } else {
+            Vy += Rules.Gravity;
+        }
+        const int Side = Sweep(X, Y, Vx, Vy);
+        const int Ix = X >> 16, Iy = Y >> 16;
+        if (Ix < 0 || Ix >= W || Iy >= H) return false;
+        const bool bHazard = (Cell(Ix, Iy) & ECell::Hazard) != 0;
+        if (bHazard && !bInHazard) return false;
+        bInHazard = bHazard;
+        if (Path && bOpen && Frame % 8 == 0) Path->push_back({Ix, Iy});
+        if (Side == 2) {
+            Vx = 0;
+        } else if (Side == 1) {
+            if (!bOpen || (Cell(Ix, Iy) & (ECell::Stand | ECell::Avoid)) != ECell::Stand) return false;
+            *Landing = {Ix, Iy};
+            if (Frames) *Frames = Frame + Rules.ChuteLand;
+            return true;
+        }
+        if (!bOpen && Vy >= Rules.MaxFallSpeed) {
+            bOpen = true;
+            if (Open) *Open = {Ix, Iy};
+            if (Path) Path->push_back({Ix, Iy});
+        }
+    }
+    return false;
+}
+
+//A parachute link for every platform end a worm walks off into a fall long enough to open one.
+void FMap::AddChuteLinks() {
+    for (int Id = 0; Id < static_cast<int>(Platforms.size()); ++Id) {
+        const FPlatform& P = Platforms[Id];
+        for (int Dir = -1; Dir <= 1; Dir += 2) {
+            const int X0 = Dir < 0 ? P.X0 : P.X0 + P.Count - 1, Y0 = PlatformY(P, X0);
+            int X1 = X0, Y1 = Y0;
+            if (Walk(X1, Y1, Dir) != -1) continue;
+            FPoint Land;
+            int Frames = 0;
+            if (!Chute(X1, Y0, &Land, &Frames)) continue;
+            const int To = Platform(Land.X, Land.Y);
+            if (To < 0 || To == Id) continue;
+            Links.push_back({static_cast<uint8_t>(ELinkKind::Parachute), static_cast<int8_t>(Dir), static_cast<int16_t>(X0), static_cast<int16_t>(Y0), static_cast<int16_t>(Land.X),
+                             static_cast<int16_t>(Land.Y), Id, To, WalkTime(1) + Frames});
+        }
+    }
+}
+
+//Sorts the links by platform and tells each platform where its own are; one link is kept per pair of platforms, kind and direction.
+void FMap::IndexLinks() {
+    auto KeyLess = [](const FLink& A, const FLink& B) {
+        if (A.From != B.From) return A.From < B.From;
+        if (A.To != B.To) return A.To < B.To;
+        if (A.Kind != B.Kind) return A.Kind < B.Kind;
+        return A.Dir < B.Dir;
+    };
+    auto KeySame = [](const FLink& A, const FLink& B) { return A.From == B.From && A.To == B.To && A.Kind == B.Kind && A.Dir == B.Dir; };
+    std::stable_sort(Links.begin(), Links.end(), KeyLess);
+    Links.erase(std::unique(Links.begin(), Links.end(), KeySame), Links.end());
+    for (FPlatform& P : Platforms) P.Links = P.LinkCount = 0;
+    for (int I = 0; I < static_cast<int>(Links.size()); ++I) {
+        FPlatform& P = Platforms[Links[I].From];
+        if (P.LinkCount == 0) P.Links = I;
+        ++P.LinkCount;
+    }
+}
+
+void FMap::SetWind(int Wind) {
+    Rules.Wind = Wind;
+    Links.erase(std::remove_if(Links.begin(), Links.end(), [](const FLink& Link) { return Link.Kind == ELinkKind::Parachute; }), Links.end());
+    AddChuteLinks();
+    IndexLinks();
+}
+
 int FMap::FallTime(int Pixels) const {
     if (Rules.Gravity <= 0) return 0;
     int Frames = 0;
@@ -209,12 +291,12 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
     Pad = 1;
     for (const FBodyRow& Row : Body.Rows) Pad = std::max({Pad, abs(Row.Dy) + 1, abs(Row.Left) + 1, abs(Row.Right) + 1});
     Pw = W + 2 * Pad;
-    const size_t Count = static_cast<size_t>(W) * H;
+    const size_t Count = static_cast<size_t>(W) * (H + Sky);
 
     //Open run lengths: one lookup then answers "is this span of a body row clear".
-    Run.assign(static_cast<size_t>(Pw) * (H + 2 * Pad), 255);
-    for (int Y = 0; Y < H; ++Y) {
-        uint8_t* Out = &Run[static_cast<size_t>(Y + Pad) * Pw];
+    Run.assign(static_cast<size_t>(Pw) * (H + Sky + 2 * Pad), 255);
+    for (int Y = -Sky; Y < H; ++Y) {
+        uint8_t* Out = &Run[static_cast<size_t>(Y + Sky + Pad) * Pw];
         int Open = 255;
         for (int X = W - 1; X >= 0; --X) {
             Open = Grid.Solid(X, Y) ? 0 : std::min(255, Open + 1);
@@ -227,12 +309,12 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
     }
 
     Cells.assign(Count, 0);
-    for (int Y = 0; Y < H; ++Y) {
+    for (int Y = -Sky; Y < H; ++Y) {
         for (int X = 0; X < W; ++X) {
             bool bFits = true;
             for (const FBodyRow& Row : Body.Rows) {
                 int Width = Row.Right - Row.Left + 1;
-                if (Run[static_cast<size_t>(Y + Row.Dy + Pad) * Pw + X + Row.Left + Pad] < Width) {
+                if (Run[static_cast<size_t>(Y + Row.Dy + Sky + Pad) * Pw + X + Row.Left + Pad] < Width) {
                     bFits = false;
                     break;
                 }
@@ -240,16 +322,16 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
             uint8_t Flags = Grid.Solid(X, Y) ? ECell::Solid : 0;
             if (bFits) Flags |= ECell::Free;
             if (Y + Rules.WaterMargin >= Rules.WaterY) Flags |= ECell::Wet;
-            Cells[static_cast<size_t>(Y) * W + X] = Flags;
+            Cells[Index(X, Y)] = Flags;
         }
     }
     for (const FHazard& Z : Rules.Hazards)
-        for (int Y = std::max(0, Z.Y - Z.Ry); Y <= std::min(H - 1, Z.Y + Z.Ry); ++Y)
+        for (int Y = std::max(-Sky, Z.Y - Z.Ry); Y <= std::min(H - 1, Z.Y + Z.Ry); ++Y)
             for (int X = std::max(0, Z.X - Z.Rx); X <= std::min(W - 1, Z.X + Z.Rx); ++X)
-                if (!Z.bDiamond || abs(X - Z.X) + abs(Y - Z.Y) <= Z.Rx) Cells[static_cast<size_t>(Y) * W + X] |= ECell::Hazard;
-    for (int Y = 0; Y < H; ++Y)
+                if (!Z.bDiamond || abs(X - Z.X) + abs(Y - Z.Y) <= Z.Rx) Cells[Index(X, Y)] |= ECell::Hazard;
+    for (int Y = -Sky; Y < H; ++Y)
         for (int X = 0; X < W; ++X)
-            if ((Cells[static_cast<size_t>(Y) * W + X] & ECell::Free) && !IsFree(X, Y + 1)) Cells[static_cast<size_t>(Y) * W + X] |= ECell::Stand;
+            if ((Cells[Index(X, Y)] & ECell::Free) && !IsFree(X, Y + 1)) Cells[Index(X, Y)] |= ECell::Stand;
 
     //The drop after which the next frame would reach the hurting speed.
     MaxFall = 0;
@@ -268,18 +350,18 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
     Platforms.clear();
     Ys.clear();
     for (int X = 0; X < W; ++X) {
-        for (int Y = 0; Y < H; ++Y) {
-            if (!Standing(X, Y) || PlatformAt[static_cast<size_t>(Y) * W + X] >= 0) continue;
+        for (int Y = -Sky; Y < H; ++Y) {
+            if (!Standing(X, Y) || PlatformAt[Index(X, Y)] >= 0) continue;
             int Id = static_cast<int>(Platforms.size());
             FPlatform P = {X, 0, static_cast<int>(Ys.size()), 0, 0};
             P.bWet = Wet(X, Y);
             int Cx = X, Cy = Y;
             for (;;) {
-                PlatformAt[static_cast<size_t>(Cy) * W + Cx] = Id;
+                PlatformAt[Index(Cx, Cy)] = Id;
                 Ys.push_back(static_cast<int16_t>(Cy));
                 ++P.Count;
                 int Nx = Cx, Ny = Cy;
-                if (Walk(Nx, Ny, 1) != 1 || !Standing(Nx, Ny) || Wet(Nx, Ny) != P.bWet || PlatformAt[static_cast<size_t>(Ny) * W + Nx] >= 0) break;
+                if (Walk(Nx, Ny, 1) != 1 || !Standing(Nx, Ny) || Wet(Nx, Ny) != P.bWet || PlatformAt[Index(Nx, Ny)] >= 0) break;
                 int Bx = Nx, By = Ny;
                 if (Walk(Bx, By, -1) != 1 || Bx != Cx || By != Cy) break;
                 Cx = Nx;
@@ -321,21 +403,8 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
             }
         }
     }
-    //One link is kept per pair of platforms, kind and direction.
-    auto KeyLess = [](const FLink& A, const FLink& B) {
-        if (A.From != B.From) return A.From < B.From;
-        if (A.To != B.To) return A.To < B.To;
-        if (A.Kind != B.Kind) return A.Kind < B.Kind;
-        return A.Dir < B.Dir;
-    };
-    auto KeySame = [](const FLink& A, const FLink& B) { return A.From == B.From && A.To == B.To && A.Kind == B.Kind && A.Dir == B.Dir; };
-    std::stable_sort(Links.begin(), Links.end(), KeyLess);
-    Links.erase(std::unique(Links.begin(), Links.end(), KeySame), Links.end());
-    for (int I = 0; I < static_cast<int>(Links.size()); ++I) {
-        FPlatform& P = Platforms[Links[I].From];
-        if (P.LinkCount == 0) P.Links = I;
-        ++P.LinkCount;
-    }
+    AddChuteLinks();
+    IndexLinks();
     BuildEdges();
     BuildAreas();
 }
@@ -415,7 +484,7 @@ void FMap::BuildAreas() {
             if (Next[V] < P.Links + P.LinkCount) {
                 //Areas are what a worm moves between unhurt.
                 const FLink& Link = Links[Next[V]++];
-                if (Link.Kind == ELinkKind::LethalFall) continue;
+                if (Link.Kind == ELinkKind::LethalFall || Link.Kind == ELinkKind::Parachute) continue;
                 int To = Link.To;
                 if (Index[To] < 0) Path.push_back(To);
                 else if (OnStack[To]) Low[V] = std::min(Low[V], Index[To]);
@@ -452,7 +521,7 @@ void FMap::BuildAreas() {
     std::vector<std::vector<int>> Out(Areas.size());
     for (const FLink& Link : Links) {
         int From = Platforms[Link.From].Area, To = Platforms[Link.To].Area;
-        if (From == To || Link.Kind == ELinkKind::LethalFall) continue;
+        if (From == To || Link.Kind == ELinkKind::LethalFall || Link.Kind == ELinkKind::Parachute) continue;
         ++Areas[From].Exits;
         ++Areas[To].Entries;
         Out[From].push_back(To);
@@ -537,7 +606,7 @@ FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Ki
     return Out;
 }
 
-FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalDrops, const FBans* Bans) {
+FReach Reach(const FMap& Map, int X, int Y, double Seconds, unsigned Drops, const FBans* Bans) {
     //A worm at rest can sit a pixel or two off the standing cell, so look just around its position.
     int Start = -1;
     const int Near[] = {0, 1, -1, 2, -2};
@@ -550,12 +619,16 @@ FReach Reach(const FMap& Map, int X, int Y, double Seconds, bool bCanTakeLethalD
     std::vector<FStart> Starts;
     if (Start >= 0) Starts.push_back({Start, X, 0});
     //With every kind of move for the times; then again with less, to learn the hardest move each platform needs.
-    FReach Out = ReachFrom(Map, Starts, bCanTakeLethalDrops ? SafeMoves | 1u << ELinkKind::LethalFall : SafeMoves, Limit, Bans);
+    const unsigned All = MovesWith(Drops);
+    FReach Out = ReachFrom(Map, Starts, All, Limit, Bans);
     Out.Start = Start;
-    for (size_t Id = 0; Id < Out.Need.size(); ++Id) Out.Need[Id] = bCanTakeLethalDrops ? ELinkKind::LethalFall : ELinkKind::Jump;
-    const unsigned Easier[3] = {SafeMoves, 1u << ELinkKind::Walk | 1u << ELinkKind::Fall, 1u << ELinkKind::Walk};
-    const ELinkKind::Type Needs[3] = {ELinkKind::Jump, ELinkKind::Fall, ELinkKind::Walk};
-    for (int Pass = bCanTakeLethalDrops ? 0 : 1; Pass < 3; ++Pass) {
+    const unsigned Easier[5] = {All, MovesWith(Drops & EDrops::Parachute), SafeMoves, 1u << ELinkKind::Walk | 1u << ELinkKind::Fall, 1u << ELinkKind::Walk};
+    const ELinkKind::Type Needs[5] = {ELinkKind::LethalFall, ELinkKind::Parachute, ELinkKind::Jump, ELinkKind::Fall, ELinkKind::Walk};
+    int First = 0;
+    while (First < 2 && Easier[First + 1] == All) ++First;
+    for (size_t Id = 0; Id < Out.Need.size(); ++Id) Out.Need[Id] = Needs[First];
+    for (int Pass = First + 1; Pass < 5; ++Pass) {
+        if (Pass + 1 < 5 && Easier[Pass] == Easier[Pass + 1]) continue;
         FReach Less = ReachFrom(Map, Starts, Easier[Pass], Limit, Bans);
         for (size_t Id = 0; Id < Out.Need.size(); ++Id) {
             if (Less.Via[Id] == -2) continue;

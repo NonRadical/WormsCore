@@ -10,9 +10,10 @@ namespace Nav {
 struct FGrid {
     const uint8_t* Bits = nullptr;
     int Stride = 0, W = 0, H = 0, Bpp = 1;
+    int Sky = 0; //Rows the bits also hold above row 0 (before `Bits`), for obstacles standing above the map.
     bool Solid(int X, int Y) const {
-        if (X < 0 || Y < 0 || X >= W || Y >= H) return false;
-        const uint8_t* Row = Bits + static_cast<size_t>(Y) * Stride;
+        if (X < 0 || Y < -Sky || X >= W || Y >= H) return false;
+        const uint8_t* Row = Bits + static_cast<ptrdiff_t>(Y) * Stride;
         return Bpp >= 8 ? Row[X] != 0 : ((Row[X >> 3] >> (X & 7)) & 1) != 0;
     }
 };
@@ -53,6 +54,11 @@ struct FRules {
     std::vector<FSolidBox> Solids; //No jump ends on one of these: a worm that comes down on another worm does not stay where land would hold it.
     int JumpClear = 1;            //Pixels to either side a jump keeps from land while it is clear of the ground: a worm takes off a pixel from where it was planned to.
     int JumpWait = 21;            //Frames between the jump key and leaving the ground (measured in the game, not read from it).
+    //The parachute: it opens by itself when a fall reaches MaxFallSpeed, then each frame adds gravity and wind and keeps ChuteKeep of the speed.
+    int Wind = 0;                 //16.16 pixels per frame, per frame; it changes every turn.
+    int ChuteKeep = 0xCCCC;       //16.16 share of the speed kept each frame under the parachute (measured: 0.8).
+    int ChuteLand = 12;           //Frames a worm takes to stand after landing under one (measured).
+    int ChuteFrames = 2000;       //A descent that has not landed by then is dropped.
 };
 
 namespace ECell {
@@ -68,12 +74,23 @@ enum Type : uint8_t {
 
 //ELinkKind::LethalFall: a drop off a platform's end high enough to cost the worm any health at all (it need not kill).
 //Whether to take one is the caller's choice.
+//ELinkKind::Parachute: the same drop with the parachute, which opens by itself and drifts with the wind: it lands elsewhere, unhurt, and takes longer.
+//These links depend on FRules::Wind and are made again when it changes (FMap::SetWind).
 namespace ELinkKind {
 //Backflip is the jump-up key twice: nearly straight up and a little backward, far higher than the other two jumps.
-enum Type : uint8_t { Walk, Fall, Jump, JumpUp, LethalFall, Backflip, Count };
+//FReach::Need compares these: Parachute sits before LethalFall, the harder of the two to ask of a worm.
+enum Type : uint8_t { Walk, Fall, Jump, JumpUp, Parachute, LethalFall, Backflip, Count };
+}
+//Which drops over the safe height a search may use.
+namespace EDrops {
+enum Type : unsigned { None = 0, Lethal = 1, Parachute = 2 };
 }
 const unsigned SafeMoves = 1u << ELinkKind::Walk | 1u << ELinkKind::Fall | 1u << ELinkKind::Jump | 1u << ELinkKind::JumpUp | 1u << ELinkKind::Backflip;
 const ELinkKind::Type JumpKinds[3] = {ELinkKind::Jump, ELinkKind::JumpUp, ELinkKind::Backflip}; //In the order of FRules::JumpVx.
+//The link kinds a search uses with these drops allowed (bits of EDrops).
+inline unsigned MovesWith(unsigned Drops) {
+    return SafeMoves | (Drops & EDrops::Lethal ? 1u << ELinkKind::LethalFall : 0) | (Drops & EDrops::Parachute ? 1u << ELinkKind::Parachute : 0);
+}
 inline bool IsJump(int Kind) { return Kind == ELinkKind::Jump || Kind == ELinkKind::JumpUp || Kind == ELinkKind::Backflip; }
 //The index into FRules::JumpVx of a jump link's kind.
 inline int JumpIndex(int Kind) { return Kind == ELinkKind::Backflip ? 2 : Kind == ELinkKind::JumpUp ? 1 : 0; }
@@ -127,8 +144,10 @@ struct FMap {
     int MaxFall = 0; //Longest drop in pixels that lands under MaxFallSpeed.
     //How many pixels a drop is over the highest safe one: 0 for a safe drop, 1 for a lethal one that only just hurts.
     int OverSafeDrop(const FLink& Link) const { return Link.Kind == ELinkKind::LethalFall ? Link.Y1 - Link.Y0 - MaxFall : 0; }
-    std::vector<uint8_t> Cells;  //ECell flags, W*H.
-    std::vector<int> PlatformAt; //Platform index of each ECell::Stand cell, -1 elsewhere, W*H.
+    static const int Sky = 32; //Rows kept above the map: open air there unless an obstacle is stamped in.
+    std::vector<uint8_t> Cells;  //ECell flags, W*(H+Sky), the sky rows first: use Index.
+    std::vector<int> PlatformAt; //Platform index of each ECell::Stand cell, -1 elsewhere, laid out like Cells.
+    size_t Index(int X, int Y) const { return static_cast<size_t>(Y + Sky) * W + X; }
     std::vector<int16_t> Ys;
     std::vector<FPlatform> Platforms;
     std::vector<FLink> Links; //Sorted by `From`.
@@ -138,8 +157,8 @@ struct FMap {
 
     void Build(const FGrid& Grid, const FBody& Body, const FRules& Rules);
 
-    uint8_t Cell(int X, int Y) const { return X < 0 || Y < 0 || X >= W || Y >= H ? 0 : Cells[static_cast<size_t>(Y) * W + X]; }
-    int Platform(int X, int Y) const { return X < 0 || Y < 0 || X >= W || Y >= H ? -1 : PlatformAt[static_cast<size_t>(Y) * W + X]; }
+    uint8_t Cell(int X, int Y) const { return X < 0 || Y < -Sky || X >= W || Y >= H ? 0 : Cells[Index(X, Y)]; }
+    int Platform(int X, int Y) const { return X < 0 || Y < -Sky || X >= W || Y >= H ? -1 : PlatformAt[Index(X, Y)]; }
     int PlatformY(const FPlatform& P, int X) const { return Ys[P.Ys + (X - P.X0)]; }
     //Index of the edge of platform `Id` that covers column X, -1 when X is off the platform.
     int EdgeAt(int Id, int X) const;
@@ -156,6 +175,11 @@ struct FMap {
     int Sweep(int& X, int& Y, int Vx, int Vy) const;
     bool JumpLands(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const;
     bool JumpSure(int X, int Y, int Vx, int Vy, FPoint* Landing, int* Frames) const;
+    //Fall from rest at a free position with the parachute selected; true with the landing when it opens and the worm lands on usable ground.
+    //`Open` gets where it opens.
+    bool Chute(int X, int Y, FPoint* Landing, int* Frames, FPoint* Open = nullptr, std::vector<FPoint>* Path = nullptr) const;
+    //Make the parachute links again for another wind; nothing else in the map depends on it.
+    void SetWind(int Wind);
     //Frames to walk this many pixels across, and to drop this many pixels from rest.
     int WalkTime(int Pixels) const { return static_cast<int>((static_cast<long long>(Pixels < 0 ? -Pixels : Pixels) * Rules.WalkFrames + 0xFFFF) >> 16); }
     int FallTime(int Pixels) const;
@@ -167,6 +191,8 @@ private:
     std::vector<uint8_t> Run; //Open pixels to the right of each pixel (capped), with a border of `Pad`.
     bool SpanOpen(int Left, int Right, int Y) const;
     void BuildEdges();
+    void AddChuteLinks();
+    void IndexLinks();
     void BuildAreas();
 };
 
@@ -187,7 +213,7 @@ struct FReach {
     int Start = -1;            //Platform the worm is on, -1 when it is not standing anywhere.
     int Limit = -1;            //Frames allowed, -1 without a limit.
     std::vector<int> Via;      //Per platform: link used to arrive, -1 the start, -2 not reached.
-    std::vector<uint8_t> Need; //Per reached platform: hardest move needed (ELinkKind::Walk also for the start, ELinkKind::Jump for either jump, ELinkKind::LethalFall last).
+    std::vector<uint8_t> Need; //Per reached platform: hardest move needed (ELinkKind::Walk also for the start, ELinkKind::Jump for any jump, then ELinkKind::Parachute, ELinkKind::LethalFall last).
     std::vector<int> Frames;   //Per platform: earliest arrival, -1 not reached.
     std::vector<int> Origin;   //Per platform: the start its earliest arrival descends from, -1 not reached.
     std::vector<FArrival> Arrivals; //Every arrival that is not beaten by walking over from another, grouped by platform.
@@ -197,9 +223,9 @@ struct FReach {
     int FramesAt(const FMap& Map, int Platform, int X) const;
 };
 //`Seconds`: how long the worm may travel; negative takes the turn time of the rules, 0 is no limit.
-//`bCanTakeLethalDrops`: also use the drops that hurt (the worm has a parachute, or does not mind).
+//`Drops` (bits of EDrops): also use the parachute drops (the worm has one) and the drops that hurt (it does not mind).
 //The search goes on from where they land.
-FReach Reach(const FMap& Map, int X, int Y, double Seconds = -1, bool bCanTakeLethalDrops = false, const FBans* Bans = nullptr);
+FReach Reach(const FMap& Map, int X, int Y, double Seconds = -1, unsigned Drops = EDrops::None, const FBans* Bans = nullptr);
 //The same from any number of starts (each with the time already spent), using only link kinds in `Kinds` (bit per ELinkKind).
 FReach ReachFrom(const FMap& Map, const std::vector<FStart>& Starts, unsigned Kinds, int LimitFrames, const FBans* Bans = nullptr);
 

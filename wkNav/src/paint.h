@@ -34,16 +34,16 @@ inline void Paint(const FMap& Map, std::vector<uint32_t>& Image, bool bMesh = fa
     };
     for (int Y = 0; Y < Map.H; ++Y) {
         for (int X = 0; X < Map.W; ++X) {
-            uint8_t Cell = Map.Cells[static_cast<size_t>(Y) * Map.W + X];
+            uint8_t Cell = Map.Cell(X, Y);
             if (Cell & ECell::Solid) Plot(X, Y, ColorSolid);
             else if ((Cell & ECell::Free) && (Cell & ECell::Hazard)) Plot(X, Y, ColorHazard);
             else if ((Cell & ECell::Free) && (Cell & ECell::Wet)) Plot(X, Y, ColorWet);
         }
     }
     //The exact standing positions, shown on the floor the worm rests on.
-    for (int Y = 0; Y < Map.H; ++Y)
+    for (int Y = -FMap::Sky; Y < Map.H; ++Y)
         for (int X = 0; X < Map.W; ++X)
-            if (Map.Cells[static_cast<size_t>(Y) * Map.W + X] & ECell::Stand) Plot(X, Y + Foot, Map.Platform(X, Y) >= 0 && !Map.Platforms[Map.Platform(X, Y)].bWet ? ColorFloor : ColorUnused);
+            if (Map.Cell(X, Y) & ECell::Stand) Plot(X, Y + Foot, Map.Platform(X, Y) >= 0 && !Map.Platforms[Map.Platform(X, Y)].bWet ? ColorFloor : ColorUnused);
     if (!bMesh) return;
     for (const FLink& Link : Map.Links) {
         if (Link.Kind != ELinkKind::Fall) continue;

@@ -4,9 +4,9 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 
 ## What it gives
 
-- **Cells:** for every pixel, whether a worm fits there, can stand there, is too near the water or is in a hazard zone.
+- **Cells:** for every pixel, whether a worm fits there, can stand there, is too near the water or is in a hazard zone. The cells go on for 32 rows above the map (`FMap::Sky`), open air unless an obstacle stands there, so land that touches the top of the map can be stood on.
 - **Platforms:** runs of standing positions a worm can walk along both ways.
-- **Links:** one-way moves between platforms: step, drop, jump, high jump, backflip, and drops high enough to hurt (`ELinkKind::LethalFall`).
+- **Links:** one-way moves between platforms: step, drop, jump, high jump, backflip, drops high enough to hurt (`ELinkKind::LethalFall`) and the same drops taken under a parachute (`ELinkKind::Parachute`, landing where the wind carries the worm; `FMap::SetWind` makes them again for a new wind).
 - **Edges and areas:** platforms simplified into straight stretches, and groups of platforms a worm can move between both ways. These are for decision making; moves are always checked on the cells.
 - **Air mesh:** the space a flying worm fits in, cut into rectangles with portals between them.
 - **Queries:** `Nav::Reach` (ground), `Nav::Fly` and `Nav::FlyPath` (jet pack), `Nav::Access` (both, as lists of areas with cost and arrival time).
@@ -22,7 +22,7 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 - Mines and flames are hazard zones: no link, jump or flight goes through one. A mine's zone is its whole trigger range.
 - Ground near the water or in a hazard zone forms "wet" platforms: a worm can leave them, but nothing ends on them.
 - Every move has a duration in frames, so a query can be limited by time. The default limit is the scheme's turn time.
-- Drops that hurt are only used when the caller passes `bCanTakeLethalDrops`. `FMap::OverSafeDrop` says by how many pixels a drop is over the limit.
+- Drops that hurt and parachute drops are only used when the caller asks for them (`EDrops::Lethal`, `EDrops::Parachute`). `FMap::OverSafeDrop` says by how many pixels a drop is over the limit.
 - Sight lines cross each air mesh rectangle in one step and only look at land pixels outside the mesh, so the answer is exact and long lines through open air are cheap.
 - Jet pack fuel is an estimate from the path's shape, calibrated on test flights, not a flight simulation.
 

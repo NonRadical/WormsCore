@@ -18,11 +18,11 @@ const DWORD WormJumpFlip = 0x2A0; //Set by the jump-up key pressed again before 
 const DWORD WorldTeamArena = 0x4628;
 const int WeaponCount = 71;
 
-const int StateStanding = 0x65, StateWalking = 0x66, StateReady = 0x67, StateGettingUp = 0x76, StateJumpPrepare = 0x77, StateJetpack = 0x78, StateFalling = 0x7E;
+const int StateStanding = 0x65, StateWalking = 0x66, StateReady = 0x67, StateGettingUp = 0x76, StateJumpPrepare = 0x77, StateJetpack = 0x78, StateParachute = 0x7D, StateFalling = 0x7E;
 const int StateTumbling = 0x7F, StateHit = 0x80, StateBlasted = 0x81, StateDying = 0x82, StateDead = 0x87;
 const DWORD MessageWalkLeft = 0x1E, MessageWalkRight = 0x1F;
 const DWORD MessageJump = 0x24, MessageJumpUp = 0x25, MessageFire = 0x26, MessageRelease = 0x27;
-const int WeaponJetPack = 62;
+const int WeaponJetPack = 62, WeaponParachute = 39;
 
 inline int State(BYTE* Worm) { return Field<int>(Worm, EntityState); }
 inline int X(BYTE* Worm) { return Field<int>(Worm, EntityX) >> 16; }

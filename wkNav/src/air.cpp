@@ -511,7 +511,7 @@ static FPoint RestAt(const FMap& Map, int X, int Y, int Platform) {
 
 //Flies from a spot, goes on by ground from every landing and lists the areas got to.
 //`Wait`: frames already spent before this flight; `Fuel`: what every area is listed with, -1 for the flight's own.
-static void FlyOn(const FMap& Map, const FAirMesh& Air, FPoint From, const FJetpack& Jet, int FlightLimit, int Wait, int Fuel, bool bCanTakeLethalDrops, const std::vector<int>& Need,
+static void FlyOn(const FMap& Map, const FAirMesh& Air, FPoint From, const FJetpack& Jet, int FlightLimit, int Wait, int Fuel, unsigned Drops, const std::vector<int>& Need,
                   FAccess& Out) {
     const int Areas = static_cast<int>(Map.Areas.size()), Platforms = static_cast<int>(Map.Platforms.size());
     Out.Flight = Fly(Map, Air, From.X, From.Y, Jet, FlightLimit);
@@ -522,7 +522,7 @@ static void FlyOn(const FMap& Map, const FAirMesh& Air, FPoint From, const FJetp
         Landings.push_back({Id, Out.Flight.Landing[Id].X, Wait + Out.Flight.PlatformFrames[Id]});
         Landed.push_back(Id);
     }
-    Out.AirReach = ReachFrom(Map, Landings, bCanTakeLethalDrops ? SafeMoves | 1u << ELinkKind::LethalFall : SafeMoves, FlightLimit < 0 ? -1 : Wait + FlightLimit);
+    Out.AirReach = ReachFrom(Map, Landings, MovesWith(Drops), FlightLimit < 0 ? -1 : Wait + FlightLimit);
     //Per area the landing that costs the least fuel, then the least time.
     std::vector<int> Cost(Areas, -1), On(Areas, -1), When(Areas, -1);
     for (int Id = 0; Id < Platforms; ++Id) {
@@ -540,11 +540,11 @@ static void FlyOn(const FMap& Map, const FAirMesh& Air, FPoint From, const FJetp
     std::stable_sort(Out.Air.begin(), Out.Air.end(), [](const FAreaAccess& A, const FAreaAccess& B) { return A.Fuel < B.Fuel; });
 }
 
-int AccessVia(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, FPoint Via, double Seconds, int AfterFrames, bool bCanTakeLethalDrops, FAccess* Out,
+int AccessVia(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, FPoint Via, double Seconds, int AfterFrames, unsigned Drops, FAccess* Out,
                FFlightPlan* ToVia) {
     *Out = FAccess();
     const int Limit = Map.LimitFrames(Seconds);
-    FReach Ground = Reach(Map, X, Y, Seconds, bCanTakeLethalDrops);
+    FReach Ground = Reach(Map, X, Y, Seconds, Drops);
     Out->Platform = Ground.Start;
     if (Out->Platform >= 0) Out->Area = Map.Platforms[Out->Platform].Area;
     std::vector<int> Need(Map.Areas.size(), -1);
@@ -557,14 +557,14 @@ int AccessVia(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack
     if ((Jet.Fuel > 0 && ToVia->Fuel > Jet.Fuel) || (Limit >= 0 && ToVia->Frames > Limit)) return 2;
     FJetpack Free = Jet;
     Free.Fuel = 0;
-    FlyOn(Map, Air, Via, Free, AfterFrames < 0 ? 0 : AfterFrames, ToVia->Frames, ToVia->Fuel, bCanTakeLethalDrops, Need, *Out);
+    FlyOn(Map, Air, Via, Free, AfterFrames < 0 ? 0 : AfterFrames, ToVia->Frames, ToVia->Fuel, Drops, Need, *Out);
     return 0;
 }
 
-FAccess Access(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, double Seconds, bool bCanTakeLethalDrops) {
+FAccess Access(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, double Seconds, unsigned Drops) {
     FAccess Out;
     const int Limit = Map.LimitFrames(Seconds);
-    Out.Reach = Reach(Map, X, Y, Seconds, bCanTakeLethalDrops);
+    Out.Reach = Reach(Map, X, Y, Seconds, Drops);
     Out.Platform = Out.Reach.Start;
     if (Out.Platform >= 0) Out.Area = Map.Platforms[Out.Platform].Area;
     const int Areas = static_cast<int>(Map.Areas.size()), Platforms = static_cast<int>(Map.Platforms.size());
@@ -580,7 +580,7 @@ FAccess Access(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpac
         if (Need[Area] >= 0) Out.Ground.push_back({Area, static_cast<uint8_t>(Need[Area]), true, true, 0, Soonest[Area], Out.Platform, FPoint{X, Y}});
 
     //Fly from where the worm rests, then go on by ground from every landing with the time that is left.
-    FlyOn(Map, Air, RestAt(Map, X, Y, Out.Platform), Jet, Limit, 0, -1, bCanTakeLethalDrops, Need, Out);
+    FlyOn(Map, Air, RestAt(Map, X, Y, Out.Platform), Jet, Limit, 0, -1, Drops, Need, Out);
     return Out;
 }
 

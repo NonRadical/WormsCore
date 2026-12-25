@@ -346,7 +346,9 @@ struct FMoveState {
     EStatus Status = EStatus::Running;
     const char* Reason = "";
     FMovePlan Plan;
-    bool bLethal = false, bReplan = true, bFreeJet = false;
+    unsigned Drops = 0; //Nav::EDrops: the drops over the safe height a new plan may use.
+    bool bReplan = true, bFreeJet = false;
+    int WeaponBefore = 0; //What the worm had selected before a parachute drop.
     bool bHoldAtDrop = false; //Hover at the drop point until move:release().
     int Within = DefaultWithin;
     double Reserve = 0;
@@ -388,6 +390,7 @@ const char* StepName(int Kind) {
     case Nav::ELinkKind::JumpUp: return "high_jump";
     case Nav::ELinkKind::Backflip: return "backflip";
     case Nav::ELinkKind::LethalFall: return "lethal_drop";
+    case Nav::ELinkKind::Parachute: return "parachute_drop";
     default: return "walk";
     }
 }
@@ -596,6 +599,17 @@ void GroundFrame(FMoveState* Move) {
         if (Nav::IsJump(S.Kind)) {
             PressJump(Worm, S);
         }
+        if (S.Kind == Nav::ELinkKind::Parachute) {
+            //Selected is enough: the game opens it when the fall gets fast.
+            const int Ammo = Game::Ammo(Worm, Game::WeaponParachute);
+            if (Ammo == 0) {
+                BanStep(Move);
+                Move->Pending = "no_parachute";
+                return BeginReplan(Move, "no parachute");
+            }
+            Move->WeaponBefore = Field<int>(Worm, Game::WormSelectedWeapon);
+            Game::SelectWeapon(Worm, Game::WeaponParachute, Ammo);
+        }
         return;
     }
     ++Move->Wait;
@@ -603,7 +617,8 @@ void GroundFrame(FMoveState* Move) {
         const int Row[5] = {Field<int>(Worm, Game::EntityX), Field<int>(Worm, Game::EntityY), Field<int>(Worm, Game::EntityVX), Field<int>(Worm, Game::EntityVY), Game::State(Worm)};
         Move->Trail.insert(Move->Trail.end(), Row, Row + 5);
     }
-    bool bDrop = S.Kind == Nav::ELinkKind::Fall || S.Kind == Nav::ELinkKind::LethalFall;
+    const bool bChute = S.Kind == Nav::ELinkKind::Parachute;
+    bool bDrop = S.Kind == Nav::ELinkKind::Fall || S.Kind == Nav::ELinkKind::LethalFall || bChute;
     if (!Game::Grounded(Worm)) Move->bLeftGround = true;
     if (!Move->bLeftGround) {
         if (bDrop) {
@@ -627,8 +642,15 @@ void GroundFrame(FMoveState* Move) {
     }
     Press(Worm, false, false, false);
     if (Move->Still < SettleFrames) {
-        if (Move->Wait > AirFrames) Fail(Move, "stuck");
+        if (Move->Wait > AirFrames + (bChute ? S.Frames : 0)) Fail(Move, "stuck");
         return;
+    }
+    if (bChute) {
+        Logf("move: parachute drop came down at %d,%d after %d frames (planned %d,%d in %d)", X, Y, Move->Wait, S.To.X, S.To.Y, S.Frames);
+        if (Move->WeaponBefore > 0 && Move->WeaponBefore != Game::WeaponParachute) {
+            const int Ammo = Game::Ammo(Worm, Move->WeaponBefore);
+            if (Ammo != 0) Game::SelectWeapon(Worm, Move->WeaponBefore, Ammo);
+        }
     }
     const bool bOnPlan = abs(X - S.To.X) <= LandWithin && abs(Y - S.To.Y) <= LandWithin;
     if (Nav::IsJump(S.Kind) && ReproOn() && (!bOnPlan || AllJumps())) Repro("jump", JumpJson(Move, S, bOnPlan));
@@ -745,7 +767,9 @@ void Tick(FMoveState* Move) {
         Move->ReplanX = X;
         Move->ReplanY = Y;
         FMovePlan Again;
-        int Result = PlanGround(X, Y, Move->Plan.Target.X, Move->Plan.Target.Y, Move->bLethal, &Again, &Move->Bans);
+        //A parachute used up on the way is not planned with again.
+        if (Game::Ammo(Worm, Game::WeaponParachute) == 0) Move->Drops &= ~static_cast<unsigned>(Nav::EDrops::Parachute);
+        int Result = PlanGround(X, Y, Move->Plan.Target.X, Move->Plan.Target.Y, Move->Drops, &Again, &Move->Bans);
         if (Result == 1) {
             //The data is behind the land: try again next frame.
             if (++Move->Wait > NotReadyFrames) Fail(Move, "blocked");
@@ -827,6 +851,11 @@ int MoveIndex(lua_State* L) {
     else if (strcmp(Key, "replans") == 0) lua_pushinteger(L, Move->Replans);
     else if (strcmp(Key, "cancel") == 0) lua_pushcfunction(L, MoveCancel);
     else if (strcmp(Key, "at_drop") == 0) lua_pushboolean(L, Move->bAtDrop);
+    else if (strcmp(Key, "has_parachute_drop") == 0) {
+        bool bHas = false;
+        for (const FStep& S : Move->Plan.Steps) bHas = bHas || S.Kind == Nav::ELinkKind::Parachute;
+        lua_pushboolean(L, bHas);
+    }
     else if (strcmp(Key, "holding") == 0) lua_pushboolean(L, bRunning && Move->Pilot.bHolding);
     else if (strcmp(Key, "release") == 0) lua_pushcfunction(L, MoveRelease);
     else if (strcmp(Key, "drop") == 0 && Move->Plan.bDrop) {
@@ -867,11 +896,11 @@ int MoveFramesLeft(BYTE* Worm) {
     return Active && Active->Status == EStatus::Running && Active->Worm == Worm ? FramesLeft(*Active) : -1;
 }
 
-int StartMove(lua_State* L, BYTE* Worm, const FMovePlan& Plan, bool bLethal, int OptionsIndex) {
+int StartMove(lua_State* L, BYTE* Worm, const FMovePlan& Plan, unsigned Drops, int OptionsIndex) {
     FMoveState* Move = NewMove(L, OptionsIndex);
     Move->Worm = Worm;
     Move->Plan = Plan;
-    Move->bLethal = bLethal;
+    Move->Drops = Drops;
     Move->Phase = Plan.bFlight ? EPhase::Flight : EPhase::Ground;
     Move->LastX = Game::X(Worm);
     Move->LastY = Game::Y(Worm);
