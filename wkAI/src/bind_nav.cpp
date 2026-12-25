@@ -953,7 +953,7 @@ int PlanGround(int X, int Y, int ToX, int ToY, bool bLethal, FMovePlan* Plan, co
     return 0;
 }
 
-//Shot::FLand for a map, with the memo of what touches land kept for as long as the same map is used within a frame.
+//Shot::FLand for a snapshot's map, with the memo of what touches its land.
 //The boxes of what wa.<Table>.all() lists (crates, mines): the mask's box when the entity can be read, else a box of the given half size.
 void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector<Nav::FSolidBox>& Out) {
     const int Top = lua_gettop(L);
@@ -984,15 +984,21 @@ void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector
     lua_settop(L, Top);
 }
 
-Shot::FLand LandOf(lua_State* L, const Nav::FMap& Map) {
+Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
     static std::vector<uint8_t> Memo;
     static std::vector<Nav::FSolidBox> Loose;
-    static const Nav::FMap* MemoMap = nullptr;
-    static unsigned MemoFrame = 0;
-    if (MemoMap != &Map || MemoFrame != FrameNumber() || Memo.size() != Map.Cells.size()) {
+    static FSnapshot* MemoOf = nullptr;
+    static unsigned LooseFrame = ~0u;
+    const Nav::FMap& Map = *Snapshot->Map;
+    //The memo lasts as long as its map: the snapshot is held so that no later map can sit at the same address.
+    if (!MemoOf || MemoOf->Map != &Map || Memo.size() != Map.Cells.size()) {
+        Drop(MemoOf);
+        MemoOf = Snapshot;
+        ++Snapshot->Users;
         Memo.assign(Map.Cells.size(), 0);
-        MemoMap = &Map;
-        MemoFrame = FrameNumber();
+    }
+    if (LooseFrame != FrameNumber()) {
+        LooseFrame = FrameNumber();
         Loose.clear();
         AddLoose(L, "crates", 9, 9, Loose);
         AddLoose(L, "mines", 4, 3, Loose);
@@ -1017,7 +1023,7 @@ void Fraction(lua_State* L, int Index, Shot::FWorld* World) {
     lua_pop(L, 2);
 }
 
-//ai.shot(from, target, {weapon=, wind=, gravity=}): the aim and power that send the weapon nearest to the target, or nil when none stays on the map.
+//ai.shot(from, target, {weapon=, wind=, gravity=, error=}): the aim and power that send the weapon nearest to the target, or nil when none stays on the map.
 int AiShot(lua_State* L) {
     int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
     luaL_argcheck(L, ToPosition(L, 1, &X0, &Y0), 1, "a worm or a position {x=, y=} is expected");
@@ -1036,10 +1042,19 @@ int AiShot(lua_State* L) {
     Fraction(L, 1, &World);
     if (lua_getfield(L, 3, "wind") == LUA_TNUMBER) World.Wind = lua_tonumber(L, -1);
     if (lua_getfield(L, 3, "gravity") == LUA_TNUMBER) World.Gravity = lua_tonumber(L, -1);
-    lua_pop(L, 3);
-    Shot::FLand Land = LandOf(L, Map);
+    //The same table ai.apply_aim_error takes: the shot is then picked for how it holds up under that error.
+    Shot::FError Error;
+    if (lua_getfield(L, 3, "error") == LUA_TTABLE) {
+        const int Table = lua_gettop(L);
+        if (lua_getfield(L, Table, "aim") == LUA_TNUMBER) Error.Aim = lua_tonumber(L, -1);
+        if (lua_getfield(L, Table, "power") == LUA_TNUMBER) Error.Power = lua_tonumber(L, -1);
+        if (lua_getfield(L, Table, "fuse") == LUA_TNUMBER) Error.Fuse = static_cast<int>(lua_tonumber(L, -1));
+        lua_pop(L, 3);
+    }
+    lua_pop(L, 4);
+    Shot::FLand Land = LandOf(L, Snapshot);
     Shot::FResult Result;
-    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Result)) {
+    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Error, &Result)) {
         lua_pushnil(L);
         return 1;
     }
@@ -1059,6 +1074,14 @@ int AiShot(lua_State* L) {
     if (Weapon.bBounces) {
         SetInt(L, "fuse", Result.Fuse);
         SetInt(L, "bounces", Result.Bounces);
+    }
+    if (Result.bRated) {
+        lua_pushnumber(L, Result.ExpectedMiss);
+        lua_setfield(L, -2, "expected_miss");
+        lua_pushnumber(L, Result.WorstMiss);
+        lua_setfield(L, -2, "worst_miss");
+        lua_pushnumber(L, Result.Closest);
+        lua_setfield(L, -2, "closest");
     }
     return 1;
 }
@@ -1166,7 +1189,7 @@ int AiShotPath(lua_State* L) {
     lua_pop(L, 5);
     Fraction(L, 1, &World);
     std::vector<double> Points;
-    Shot::Path(LandOf(L, Map), World, Weapon, {X, Y}, Aim, Power, Facing, &Points);
+    Shot::Path(LandOf(L, Snapshot), World, Weapon, {X, Y}, Aim, Power, Facing, &Points);
     lua_createtable(L, static_cast<int>(Points.size() / 2), 0);
     for (size_t I = 0; I + 1 < Points.size(); I += 2) {
         lua_createtable(L, 0, 2);
@@ -1179,8 +1202,57 @@ int AiShotPath(lua_State* L) {
     return 1;
 }
 
+//A number from -1 to 1, more often near 0, from the simulation's generator (wa.random) so every machine gets the same one.
+double Spread(lua_State* L) {
+    double Sum = 0;
+    for (int I = 0; I < 2; ++I) {
+        lua_getglobal(L, "wa");
+        if (!lua_istable(L, -1) || lua_getfield(L, -1, "random") != LUA_TFUNCTION) luaL_error(L, "wa.random is missing");
+        lua_pushinteger(L, -1000);
+        lua_pushinteger(L, 1000);
+        lua_call(L, 2, 1);
+        Sum += lua_tonumber(L, -1);
+        lua_pop(L, 2);
+    }
+    return Sum / 2000.0;
+}
+
+//Moves the field Name of the table at Out by up to the amount Options names for it, kept within Least and Most, and notes the change as <Name>_error.
+void ApplyError(lua_State* L, int Out, int Options, const char* Name, const char* ErrorName, double Least, double Most, bool bWhole) {
+    const double Limit = lua_getfield(L, Options, Name) == LUA_TNUMBER ? lua_tonumber(L, -1) : 0;
+    const bool bHas = lua_getfield(L, Out, Name) == LUA_TNUMBER;
+    const double Old = lua_tonumber(L, -1);
+    lua_pop(L, 2);
+    if (Limit <= 0 || !bHas) return;
+    double New = Old + Spread(L) * Limit;
+    if (bWhole) New = floor(New + 0.5);
+    New = New < Least ? Least : New > Most ? Most : New;
+    if (bWhole) lua_pushinteger(L, static_cast<lua_Integer>(New));
+    else lua_pushnumber(L, New);
+    lua_setfield(L, Out, Name);
+    lua_pushnumber(L, New - Old);
+    lua_setfield(L, Out, ErrorName);
+}
+
+//ai.apply_aim_error(shot, {aim=, power=, fuse=}): a copy of an ai.shot result with each named field off by up to that much, small errors likelier than large ones.
+int AiApplyAimError(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_newtable(L);
+    const int Out = lua_gettop(L);
+    for (lua_pushnil(L); lua_next(L, 1);) {
+        lua_pushvalue(L, -2);
+        lua_insert(L, -2);
+        lua_settable(L, Out);
+    }
+    ApplyError(L, Out, 2, "aim", "aim_error", 0.0, 1.0, false);
+    ApplyError(L, Out, 2, "power", "power_error", 0.01, 1.0, false);
+    ApplyError(L, Out, 2, "fuse", "fuse_error", 1.0, 5.0, true);
+    return 1;
+}
+
 void OpenShot(lua_State* L) {
-    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
 

@@ -3,7 +3,7 @@
 -- Each script is a module with on_turn(worm) and on_frame(worm), called for the computer's worm whose turn it is.
 -- "wkai=<name>" on the command line picks the script: brain (the default; brain-free lets worms fly without a jet pack in stock), movetest, shottest or selftest.
 
-local names = { movetest = "movetest", cratetest = "cratetest", overlaptest = "overlaptest", drilltest = "drilltest", torchtest = "torchtest", shottest = "shottest", selftest = "selftest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain", ["brain-tunnel"] = "brain", ["brain-dig"] = "brain" }
+local names = { movetest = "movetest", cratetest = "cratetest", overlaptest = "overlaptest", drilltest = "drilltest", torchtest = "torchtest", shottest = "shottest", selftest = "selftest", brain = "brain", ["brain-free"] = "brain", ["brain-bomb"] = "brain", ["brain-tunnel"] = "brain", ["brain-dig"] = "brain", ["brain-error"] = "brain" }
 local script = require(names[ai.arg("wkai") or ""] or "brain")
 local current
 

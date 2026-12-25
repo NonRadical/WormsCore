@@ -4,6 +4,7 @@
 return require("shooter").action({
     name = "blast",
     weapon = "bazooka",
+    spots_per_frame = 4, -- A shell is quick to work out.
     hurts_within = 45,
     keep_clear = 70,  -- Pixels the worm and its team keep from where the shell goes off.
     blast = true,     -- A shell that only breaks land counts.

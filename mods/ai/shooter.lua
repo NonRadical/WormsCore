@@ -11,7 +11,9 @@ local M = {}
 M.max_spots = 12       -- Firing spots tried per search, spread over the reach by travel time.
 M.max_targets = 2      -- Enemies tried per firing spot, nearest first.
 M.spot_step = 12       -- Pixels between the spots asked of a reach.
-M.spots_per_frame = 1  -- Firing spots rated in one frame of planning.
+M.spots_per_frame = 2  -- Firing spots rated in one frame of planning, unless the action says (a shell is worked out faster than a throw).
+M.aim_error = nil      -- { aim =, power =, fuse = }: how far off a shot may be fired; shots are then picked for how they hold up under it. "wkai=brain-error" sets one.
+if ai.arg("wkai") == "brain-error" then M.aim_error = { aim = 0.02, power = 0.05, fuse = 1 } end
 M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
 M.graze_penalty = 0.3  -- Hit quality a shot loses for passing close by land in flight.
 M.bounce_penalty = 0.05 -- Hit quality a grenade loses for each bounce after the first: a small change in the land changes every bounce after it.
@@ -25,6 +27,7 @@ M.trace = false        -- Log every frame of the shot.
 -- What became of a shot tried from a firing spot, as the notes name it.
 M.reasons = { no_flight = "with no flight that stays on the map", misses = "going off too far from the target", too_close = "going off too near the shooter",
     ally = "going off by a team mate", late = "spots too far to get to" }
+M.solve_ms, M.solves = 0, 0 -- Time spent in ai.shot and the number of calls, for the log.
 M.verbose = true       -- Log where each shot was last seen against where it was planned to go off.
 
 local watched -- The shot being followed: { weapon, planned = {x, y}, last = {x, y} }.
@@ -117,11 +120,14 @@ function M.action(config)
     local function aim(from, turn, tried)
         local best
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
-            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind() })
+            local started = ai.clock_ms()
+            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = M.aim_error })
+            M.solve_ms, M.solves = M.solve_ms + ai.clock_ms() - started, M.solves + 1
             local why = "no_flight"
             if shot then
                 -- A shot that passes close by land on its way is worth less: the real one may clip it.
-                local hit = 1 - shot.miss / config.hurts_within - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
+                -- With an aim error the miss to expect counts, not the perfect flight's.
+                local hit = 1 - (shot.expected_miss or shot.miss) / config.hurts_within - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
                 local missed = hit < M.min_hit
                 if config.blast then
                     -- Digging with the shell: any hole that is well nearer to the enemy than the worm is counts, the nearer the better.
@@ -129,7 +135,7 @@ function M.action(config)
                     missed = shot.miss > away - config.min_gain
                     hit = config.hole_value * scoring.clamp(1 - shot.miss / math.max(away, 1))
                 end
-                why = missed and "misses" or scoring.distance(shot, from) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
+                why = missed and "misses" or math.min(scoring.distance(shot, from), shot.closest or 1e9) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
                 if why == "ok" and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
             end
             if tried then
@@ -187,7 +193,7 @@ function M.action(config)
                 return nil
             end
             if at < #queue then
-                for _ = 1, M.spots_per_frame do
+                for _ = 1, config.spots_per_frame or M.spots_per_frame do
                     at = at + 1
                     if queue[at] then try(queue[at]) end
                 end
@@ -210,6 +216,8 @@ function M.action(config)
                 return 0
             end
             plan.reach = reach
+            wa.log(string.format("BRAIN %s solves: %d in %.1f ms", config.name, M.solves, M.solve_ms))
+            M.solve_ms, M.solves = 0, 0
             plan.stay = scoring.distance(plan.spot, worm) < 4
             self.plan = plan
             self.note = string.format("%s to %d,%d (%d frames), worm %d at %d,%d with aim %.3f power %.2f%s, going off %d px from it (hit %.2f), then to %d,%d (spot score %.2f)",
@@ -270,7 +278,7 @@ function M.action(config)
                                     wa.log(string.format("BRAIN turn %d: %s, planning again", t.number or 0, t.note))
                                     return "await_ready"
                                 end
-                                plan.fired_shot = found.shot
+                                plan.fired_shot = M.aim_error and ai.apply_aim_error(found.shot, M.aim_error) or found.shot
                             end
                             local shot = plan.fired_shot
                             local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse, charge = true })
@@ -281,6 +289,9 @@ function M.action(config)
                                     -- The land as it is before the shot, for the record of one that goes wrong.
                                     if ai.repro_mark then ai.repro_mark() end
                                     watched.path = ai.shot_path(plan.exact, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
+                                    -- A shot fired off its aim is checked against the model's flight of what was fired, not against the plan.
+                                    local ends = M.aim_error and (watched.path[shot.fuse and shot.fuse * 50 or #watched.path])
+                                    if ends then watched.planned = { x = math.floor(ends.x), y = math.floor(ends.y) } end
                                 end
                                 return "charge"
                             end

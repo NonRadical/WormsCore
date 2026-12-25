@@ -18,7 +18,7 @@ const FWeapon Grenade = {false, true, 0};
 struct FLand {
     const uint8_t* Cells = nullptr;
     int W = 0, H = 0;
-    //Optional W*H bytes, zeroed for each new map, where Touching keeps its answers (1 clear, 2 touching).
+    //Optional W*H bytes, zeroed for each new map, where Touching keeps its answers for the cells (1 clear, 2 touching).
     uint8_t* Memo = nullptr;
     //Crates and mines: a worm walks into them, so the map leaves them out, but a shot meets them.
     const Nav::FSolidBox* Loose = nullptr;
@@ -49,12 +49,23 @@ struct FResult {
     double Miss = 0;           //Pixels from there to the target.
     int Bounces = 0;
     bool bGrazes = false;      //It passes close by land on the way: the real flight may clip it.
+    bool bRated = false;       //It was flown again under an aim error, and the three fields below are set.
+    double ExpectedMiss = 0;   //The miss to expect with that error: the average over flights with aim and power off to each side.
+    double WorstMiss = 0;      //The largest miss among those flights.
+    double Closest = 0;        //The nearest to the shooter any of them goes off.
+};
+
+//How far off a shot may be when it is fired: aim and power in their own 0 to 1 units, fuse in seconds.
+struct FError {
+    double Aim = 0, Power = 0;
+    int Fuse = 0;
 };
 
 //Where the solver's model has a shot on each frame (x, y pairs), to compare with the real flight.
 void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out);
 
 //The try that goes off nearest the target; false when no try goes off on the map.
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, FResult* Out);
+//With an error the best tries are flown again with aim and power off to each side, and the one with the lowest expected miss wins.
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, FResult* Out);
 
 }

@@ -133,6 +133,24 @@ local function check_obstacles(worm)
         near and string.format("%d px away at %d,%d", math.floor(away), near.x, near.y) or "none"))
 end
 
+-- Aim error must stay within its limits, keep the other fields and leave the shot it was given alone.
+local function check_aim_error()
+    local shot = { aim = 0.6, power = 0.5, fuse = 3, facing = -1, miss = 4 }
+    local most_aim, most_power, fuses = 0, 0, {}
+    for _ = 1, 200 do
+        local off = ai.apply_aim_error(shot, { aim = 0.05, power = 0.1, fuse = 1 })
+        most_aim, most_power = math.max(most_aim, math.abs(off.aim - 0.6)), math.max(most_power, math.abs(off.power - 0.5))
+        fuses[off.fuse] = (fuses[off.fuse] or 0) + 1
+        check(math.abs(off.aim - 0.6) <= 0.05 and math.abs(off.power - 0.5) <= 0.1 and off.fuse >= 2 and off.fuse <= 4, "aim error over its limit")
+        check(off.facing == -1 and off.miss == 4 and math.abs(off.aim_error - (off.aim - 0.6)) < 1e-9, "aim error lost a field")
+    end
+    local same, edge = ai.apply_aim_error(shot, {}), ai.apply_aim_error({ aim = 0.99, power = 0.99, fuse = 5 }, { aim = 0.5, power = 0.5, fuse = 3 })
+    check(same.aim == 0.6 and same.power == 0.5 and same.fuse == 3 and same.aim_error == nil, "aim error with no limits changed the shot")
+    check(shot.aim == 0.6 and shot.power == 0.5 and shot.fuse == 3, "aim error changed the shot it was given")
+    check(edge.aim <= 1 and edge.power <= 1 and edge.fuse <= 5, "aim error left the game's range")
+    wa.log(string.format("SELFTEST aim error: aim off by up to %.3f of 0.05, power %.3f of 0.1, fuse 2/3/4 in %d/%d/%d of 200", most_aim, most_power, fuses[2] or 0, fuses[3] or 0, fuses[4] or 0))
+end
+
 function M.on_turn(worm)
     checked = false
 end
@@ -143,6 +161,7 @@ function M.on_frame(worm)
     checked = true
     M.run(worm)
     check_obstacles(worm)
+    check_aim_error()
 end
 
 return M

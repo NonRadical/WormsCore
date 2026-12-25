@@ -1,17 +1,24 @@
 //Shot solver: see shot.h. The flight rules are the ones measured in WA 3.8.1 (wkAI's shottest.lua logs every missile frame).
 #include "shot.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
 namespace Shot {
 
 bool FLand::Touching(int X, int Y) const {
+    for (int I = 0; I < LooseCount; ++I)
+        if (X + 3 >= Loose[I].Left && X - 3 <= Loose[I].Right && Y + 2 >= Loose[I].Top && Y - 2 <= Loose[I].Bottom) return true;
+    //The memo holds the map's own land only: the loose boxes change without it.
+    if (X + 3 < 0 || Y + 2 < 0 || X - 3 >= W || Y - 2 >= H) return false;
     bool bInside = X >= 0 && Y >= 0 && X < W && Y < H;
     uint8_t* Known = Memo && bInside ? Memo + static_cast<size_t>(Y) * W + X : nullptr;
     if (Known && *Known) return *Known == 2;
     bool bTouching = false;
-    for (int Dy = -2; Dy <= 2 && !bTouching; ++Dy)
-        for (int Dx = -3; Dx <= 3 && !bTouching; ++Dx) bTouching = Solid(X + Dx, Y + Dy);
+    for (int Py = std::max(Y - 2, 0); Py <= std::min(Y + 2, H - 1) && !bTouching; ++Py) {
+        const uint8_t* Row = Cells + static_cast<size_t>(Py) * W;
+        for (int Px = std::max(X - 3, 0); Px <= std::min(X + 3, W - 1) && !bTouching; ++Px) bTouching = (Row[Px] & Nav::ECell::Solid) != 0;
+    }
     if (Known) *Known = bTouching ? 2 : 1;
     return bTouching;
 }
@@ -28,6 +35,9 @@ const int GrazeFrom = 24;         //Pixels from the shooter before that is looke
 const int GrazeBefore = 20;       //Pixels before where it goes off that it stops being looked at.
 const double GrazeCost = 30;      //Pixels of miss a grazing shot counts as when tries are compared.
 const double BounceCost = 2;      //Pixels of miss each bounce counts as: the flight is the game's own, but a throw with fewer bounces depends less on single pixels of land.
+const size_t MaxRated = 12;       //Tries flown again under the aim error, the cheapest first.
+const double LostMiss = 150;      //Pixels of miss a flight that leaves the map counts as at least, when a try is rated under error.
+const double FuseBeside = 0.15;   //Share of throws that go off a second early, and a second late, when the fuse may be off by one.
 const double FrameCost = 0.02;    //Pixels of miss each frame of flight counts as, to prefer the flatter of two equal shots.
 
 struct FDir { double X, Y; };
@@ -115,6 +125,7 @@ bool FlyContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, N
             Out->Frames = Frame;
             //Close to land and then clear of it again: land passed in flight, not the land it ends on.
             Out->bGrazes = bGrazed;
+            if (Path) Path->insert(Path->end(), {X, Y});
             return true;
         }
         if (Path) Path->insert(Path->end(), {X, Y});
@@ -141,7 +152,20 @@ struct FSolid {
     const FLand& Grid;
     Nav::FPoint Shooter;
     const Nav::FBody& Worm;
+    //The box round every pixel that can touch the shooter, so the rows are only walked near it.
+    int Left = 0, Top = 0, Right = 0, Bottom = 0;
+    FSolid(const FLand& InGrid, Nav::FPoint InShooter, const Nav::FBody& InWorm) : Grid(InGrid), Shooter(InShooter), Worm(InWorm) {
+        Left = Right = Shooter.X;
+        Top = Bottom = Shooter.Y;
+        for (const Nav::FBodyRow& Row : Worm.Rows) {
+            Left = std::min(Left, Shooter.X + Row.Left - 3);
+            Right = std::max(Right, Shooter.X + Row.Right + 3);
+            Top = std::min(Top, Shooter.Y + Row.Dy - 2);
+            Bottom = std::max(Bottom, Shooter.Y + Row.Dy + 2);
+        }
+    }
     bool OnShooter(int X, int Y) const {
+        if (X < Left || X > Right || Y < Top || Y > Bottom) return false;
         for (const Nav::FBodyRow& Row : Worm.Rows) {
             if (std::abs(Shooter.Y + Row.Dy - Y) <= 2 && Shooter.X + Row.Left <= X + 3 && Shooter.X + Row.Right >= X - 3) return true;
         }
@@ -206,7 +230,7 @@ int Sweep(const FSolid& Solid, FBody& B, FFixed& Remaining) {
 void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, double Aim, double Power, int Facing, FResult At[MaxFuse], std::vector<double>* Path = nullptr) {
     const FLaunch L = Launch(World, Aim, Power, Facing);
     static const Nav::FBody Worm = Nav::DefaultBody();
-    const FSolid Solid = {Grid, From, Worm};
+    const FSolid Solid(Grid, From, Worm);
     FBody B = {(static_cast<FFixed>(From.X) << 16) + static_cast<FFixed>(World.FracX * 65536), (static_cast<FFixed>(From.Y) << 16) + static_cast<FFixed>(World.FracY * 65536), L.VX, L.VY};
     const FFixed Gravity = std::llround(World.Gravity * 65536);
     int Bounces = 0;
@@ -214,7 +238,20 @@ void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, doubl
     for (int Frame = 1; Frame <= MaxFuse * FuseFrames; ++Frame) {
         if (!bLost) {
             //Lying still on land it is left alone.
-            if (B.VX || B.VY || !Solid.Blocks(Solid.OnShooter(Pixel(B.X), Pixel(B.Y)), Pixel(B.X), Pixel(B.Y) + 1)) B.VY += Gravity;
+            const bool bResting = !B.VX && !B.VY && Solid.Blocks(Solid.OnShooter(Pixel(B.X), Pixel(B.Y)), Pixel(B.X), Pixel(B.Y) + 1);
+            if (!bResting) B.VY += Gravity;
+            //Nothing moves it again, so every later fuse finds it here.
+            if (bResting && !Path) {
+                for (int Fuse = (Frame - 1) / FuseFrames + 1; Fuse <= MaxFuse; ++Fuse) {
+                    FResult& R = At[Fuse - 1];
+                    R.X = B.X / 65536.0;
+                    R.Y = B.Y / 65536.0;
+                    R.Frames = Fuse * FuseFrames;
+                    R.Fuse = Fuse;
+                    R.Bounces = Bounces;
+                }
+                return;
+            }
             //At most two stretches a frame: after a first bounce the rest of the frame is flown at the new speed, after a second it is lost.
             FFixed Remaining = One;
             for (int Hits = 0; Hits < 2 && Remaining; ++Hits) {
@@ -232,6 +269,8 @@ void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, doubl
                 if (std::llabs(B.VX) + std::llabs(B.VY) < RestSpeedFixed) B.VX = B.VY = 0;
             }
             bLost = Lost(Grid, World, B.X / 65536.0, B.Y / 65536.0);
+            //Off the map it stays lost: the later fuses keep their Frames = 0.
+            if (bLost && !Path) return;
         }
         if (Path) Path->insert(Path->end(), {B.X / 65536.0, B.Y / 65536.0});
         if (Frame % FuseFrames) continue;
@@ -244,21 +283,30 @@ void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, doubl
     }
 }
 
-struct FBest {
+//One flight tried, with what it costs when tries are compared.
+struct FTry {
     FResult Result;
-    double Cost = 1e30;
-    bool bFound = false;
+    double Cost = 0;
+};
+
+struct FTries {
+    std::vector<FTry> List;
     void Offer(const FResult& R, Nav::FPoint Target, double Aim, double Power, int Facing) {
-        double Miss = Distance(R.X, R.Y, Target);
-        double Offered = Miss + R.Bounces * BounceCost + R.Frames * FrameCost + (R.bGrazes ? GrazeCost : 0);
-        if (bFound && Offered >= Cost) return;
-        bFound = true;
-        Cost = Offered;
-        Result = R;
-        Result.Miss = Miss;
-        Result.Aim = Aim;
-        Result.Power = Power;
-        Result.Facing = Facing;
+        FTry T;
+        T.Result = R;
+        T.Result.Miss = Distance(R.X, R.Y, Target);
+        T.Result.Aim = Aim;
+        T.Result.Power = Power;
+        T.Result.Facing = Facing;
+        T.Cost = T.Result.Miss + R.Bounces * BounceCost + R.Frames * FrameCost + (R.bGrazes ? GrazeCost : 0);
+        List.push_back(T);
+    }
+    //The cheapest try from index First on, the earliest of equals; null when there is none.
+    FTry* Best(size_t First = 0) {
+        FTry* Found = nullptr;
+        for (size_t I = First; I < List.size(); ++I)
+            if (!Found || List[I].Cost < Found->Cost) Found = &List[I];
+        return Found;
     }
 };
 
@@ -278,18 +326,91 @@ double PowerThrough(const FWorld& World, const FWeapon& Weapon, Nav::FPoint From
     return Power > 0 && Power <= 1.05 ? std::fmin(Power, 1.0) : 0;
 }
 
-void TryContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, double Aim, int Facing, FBest& Best) {
+void TryContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, double Aim, int Facing, FTries& Tries) {
     double Power = PowerThrough(World, Weapon, From, Target, Aim, Facing);
     if (Power < 0.03) return;
     FResult R;
-    if (FlyContact(Grid, World, Weapon, From, Aim, Power, Facing, &R)) Best.Offer(R, Target, Aim, Power, Facing);
+    if (FlyContact(Grid, World, Weapon, From, Aim, Power, Facing, &R)) Tries.Offer(R, Target, Aim, Power, Facing);
 }
 
-void TryBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, Nav::FPoint Target, double Aim, double Power, int Facing, FBest& Best) {
+void TryBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, Nav::FPoint Target, double Aim, double Power, int Facing, FTries& Tries) {
     FResult At[MaxFuse];
     FlyBouncing(Grid, World, From, Aim, Power, Facing, At);
     for (const FResult& R : At)
-        if (R.Frames > 0) Best.Offer(R, Target, Aim, Power, Facing);
+        if (R.Frames > 0) Tries.Offer(R, Target, Aim, Power, Facing);
+}
+
+//Everything a rating needs to fly a try again.
+struct FRater {
+    const FLand& Grid;
+    const FWorld& World;
+    const FWeapon& Weapon;
+    Nav::FPoint From, Target;
+    const FError& Error;
+
+    //How far from the target one flight goes off, and how near the shooter; a flight that leaves the map counts as a miss by the whole distance.
+    void Count(const FResult& R, bool bOnMap, double Weight, double& Sum, double& Worst, double& Closest) const {
+        const double Miss = bOnMap ? Distance(R.X, R.Y, Target) : std::fmax(LostMiss, Distance(From.X, From.Y, Target));
+        if (bOnMap) Closest = std::fmin(Closest, Distance(R.X, R.Y, From));
+        Worst = std::fmax(Worst, Miss);
+        Sum += Miss * Weight;
+    }
+
+    //Flies the try with its aim and power moved by these shares of the error, a fuse error spread over the fuses beside its own.
+    void Fly(const FResult& T, double AimShare, double PowerShare, double Weight, double& Sum, double& Worst, double& Closest) const {
+        const double Aim = std::fmin(1.0, std::fmax(0.0, T.Aim + AimShare * Error.Aim)), Power = std::fmin(1.0, std::fmax(0.01, T.Power + PowerShare * Error.Power));
+        if (!Weapon.bBounces) {
+            FResult R;
+            Count(R, FlyContact(Grid, World, Weapon, From, Aim, Power, T.Facing, &R), Weight, Sum, Worst, Closest);
+            return;
+        }
+        FResult At[MaxFuse];
+        FlyBouncing(Grid, World, From, Aim, Power, T.Facing, At);
+        const double Beside = Error.Fuse > 0 ? FuseBeside : 0;
+        for (int Off = -1; Off <= 1; ++Off) {
+            const double Share = Off ? Beside : 1 - 2 * Beside;
+            const FResult& R = At[std::min(MaxFuse, std::max(1, T.Fuse + Off)) - 1];
+            if (Share > 0) Count(R, R.Frames > 0, Weight * Share, Sum, Worst, Closest);
+        }
+    }
+
+    //Fills in what to expect of a try when aim and power are off by up to the error, and makes that its cost.
+    void Rate(FTry& T) const {
+        //Shares of the error flown: out along each axis and into each corner, the try itself counted twice.
+        static const double Shares[][2] = {{0.7, 0}, {-0.7, 0}, {0, 0.7}, {0, -0.7}, {0.5, 0.5}, {0.5, -0.5}, {-0.5, 0.5}, {-0.5, -0.5}};
+        double Sum = 0, Weights = 2, Worst = 0, Closest = 1e30;
+        Fly(T.Result, 0, 0, 2, Sum, Worst, Closest);
+        for (const double* Share : Shares) {
+            if ((Share[0] == 0 || Error.Aim <= 0) && (Share[1] == 0 || Error.Power <= 0)) continue;
+            Fly(T.Result, Share[0], Share[1], 1, Sum, Worst, Closest);
+            Weights += 1;
+        }
+        T.Result.bRated = true;
+        T.Result.ExpectedMiss = Sum / Weights;
+        T.Result.WorstMiss = Worst;
+        T.Result.Closest = Closest;
+        T.Cost += T.Result.ExpectedMiss - T.Result.Miss;
+    }
+};
+
+//The cheapest tries, at most MaxRated of them and no two neighbours on the grid of aims and powers, rated under the error; the best of them, null when there is no try.
+FTry* RateBest(FTries& Tries, const FRater& Rater, double AimApart, double PowerApart) {
+    std::vector<FTry*> Order;
+    for (FTry& T : Tries.List) Order.push_back(&T);
+    std::stable_sort(Order.begin(), Order.end(), [](const FTry* A, const FTry* B) { return A->Cost < B->Cost; });
+    std::vector<FTry*> Picked;
+    for (FTry* T : Order) {
+        bool bNear = false;
+        for (const FTry* P : Picked) bNear = bNear || (std::fabs(P->Result.Aim - T->Result.Aim) < AimApart && std::fabs(P->Result.Power - T->Result.Power) < PowerApart);
+        if (!bNear) Picked.push_back(T);
+        if (Picked.size() >= MaxRated) break;
+    }
+    FTry* Best = nullptr;
+    for (FTry* T : Picked) {
+        Rater.Rate(*T);
+        if (!Best || T->Cost < Best->Cost) Best = T;
+    }
+    return Best;
 }
 
 }
@@ -300,25 +421,35 @@ void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FP
     else FlyContact(Grid, World, Weapon, From, Aim, Power, Facing, At, Out);
 }
 
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, FResult* Out) {
-    const double AimFrom = 0.2, AimTo = 0.98, Coarse = 0.02, Fine = 0.005;
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, FResult* Out) {
+    const double AimFrom = 0.2, AimTo = 0.98, Coarse = 0.02, Fine = 0.005, PowerStep = 0.075, PowerFine = 0.015;
+    const bool bRate = Error && (Error->Aim > 0 || Error->Power > 0 || Error->Fuse > 0);
+    const FError None;
+    const FRater Rater = {Grid, World, Weapon, From, Target, Error ? *Error : None};
     int Facing = Target.X >= From.X ? 1 : -1;
-    FBest Best;
+    FTries Tries;
     if (!Weapon.bBounces) {
-        for (double Aim = AimFrom; Aim <= AimTo; Aim += Coarse) TryContact(Grid, World, Weapon, From, Target, Aim, Facing, Best);
-        if (!Best.bFound) return false;
-        double Around = Best.Result.Aim;
-        for (double Aim = Around - Coarse + Fine; Aim < Around + Coarse; Aim += Fine) TryContact(Grid, World, Weapon, From, Target, Aim, Facing, Best);
+        for (double Aim = AimFrom; Aim <= AimTo; Aim += Coarse) TryContact(Grid, World, Weapon, From, Target, Aim, Facing, Tries);
     } else {
-        const double PowerStep = 0.075;
         for (double Aim = 0.3; Aim <= AimTo; Aim += Coarse)
-            for (double Power = 0.1; Power <= 1.0; Power += PowerStep) TryBouncing(Grid, World, From, Target, Aim, Power, Facing, Best);
-        if (!Best.bFound) return false;
-        double Aim = Best.Result.Aim, Around = Best.Result.Power;
-        for (double Power = Around - PowerStep + 0.015; Power < Around + PowerStep; Power += 0.015)
-            if (Power > 0.03 && Power <= 1.0) TryBouncing(Grid, World, From, Target, Aim, Power, Facing, Best);
+            for (double Power = 0.1; Power <= 1.0; Power += PowerStep) TryBouncing(Grid, World, From, Target, Aim, Power, Facing, Tries);
     }
-    *Out = Best.Result;
+    //With an error the cheapest tries are flown again off their aim and power, and the one that holds up best wins.
+    const FTry* Found = bRate ? RateBest(Tries, Rater, Coarse * 1.5, Weapon.bBounces ? PowerStep * 1.5 : 2.0) : Tries.Best();
+    if (!Found) return false;
+    FResult Best = Found->Result;
+    double BestCost = Found->Cost;
+    //A finer look round the winner: a shell's aim, a thrown weapon's power.
+    FTries Finer;
+    if (!Weapon.bBounces) {
+        for (double Aim = Best.Aim - Coarse + Fine; Aim < Best.Aim + Coarse; Aim += Fine) TryContact(Grid, World, Weapon, From, Target, Aim, Facing, Finer);
+    } else {
+        for (double Power = Best.Power - PowerStep + PowerFine; Power < Best.Power + PowerStep; Power += PowerFine)
+            if (Power > 0.03 && Power <= 1.0) TryBouncing(Grid, World, From, Target, Best.Aim, Power, Facing, Finer);
+    }
+    Found = bRate ? RateBest(Finer, Rater, Fine * 0.5, PowerFine * 0.5) : Finer.Best();
+    if (Found && Found->Cost < BestCost) Best = Found->Result;
+    *Out = Best;
     return true;
 }
 
