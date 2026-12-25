@@ -7,6 +7,7 @@
 
 local pause = require("pause")
 local scoring = require("scoring")
+local worms = require("worms")
 
 local M = { name = "tunnel" }
 
@@ -33,6 +34,11 @@ M.sunk_within = 16   -- Pixels above the line the floor may be for a worm sunk i
 M.under = 10         -- Land must reach this far under the line, or the tunnel's floor is too thin.
 M.feet = 10          -- Pixels under a worm's position where what it stands on is looked at.
 M.perch = 5          -- An obstacle this near that point is what the worm stands on.
+M.ally_clear = 22    -- Pixels the line of the dig keeps from a team mate: the torch burns whoever it reaches.
+M.ally_behind = 6    -- A team mate further than this behind the worm is out of the torch's way.
+M.safe_fall = 100    -- Pixels the worm may fall out of a dig: under the highest drop that costs health.
+M.fall_step = 30     -- Pixels between the looks for ground under the end of a dig.
+M.fall_across = 10   -- Ground further than this to the side is not under the worm.
 M.min_dug = 10       -- Pixels moved under which the dig counts as failed.
 M.min_distance = 50  -- Pixels: with the floor round the enemy nearer than this, the dig goes at the enemy itself.
 M.direct_min = 14    -- Pixels across from the enemy under which there is nothing left to dig.
@@ -40,10 +46,17 @@ M.max_rise = 0.36    -- The steepest the torch is aimed, as rise over run (20 de
 M.max_frames = 300   -- The dig is given up after this long.
 
 function M.usable(turn)
-    if turn.free_torch and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
+    if (turn.free_torch or ai.arg("wkai") == "allytest") and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
     if turn.worm:ammo(M.weapon) == 0 then return false, "no blow torch" end
     if turn.gave_up and turn.gave_up.tunnel then return false, "had no dig from the spot it went to" end
     return true
+end
+
+-- The team mates a worm keeps its digging away from: none for one that does not mind friendly fire.
+local function allies_minded(turn)
+    local traits = turn.profile and turn.profile.traits
+    if traits and traits.friendly_fire == 0 then return {} end
+    return worms.allies(turn.worm)
 end
 
 -- The floor right under a point of the line, when there is one.
@@ -57,14 +70,21 @@ end
 -- `rise` is the line's rise over run, up positive.
 -- Whether a worm coming out of the land at a point lands close under it, on ground away from water and hazards.
 local function safe_exit(x, y)
-    local spot = nav.spot({ x = x, y = y })
-    return spot ~= nil and not spot.wet and not spot.hazard
+    -- The first ground under the point, looked for a stretch at a time down to the highest fall that costs no health.
+    for down = 0, M.safe_fall, M.fall_step do
+        local spot = nav.spot({ x = x, y = y + down })
+        if spot and math.abs(spot.x - x) <= M.fall_across and spot.y >= y - M.sunk_within then
+            return spot.y - y <= M.safe_fall and not spot.wet and not spot.hazard
+        end
+    end
+    return false
 end
 
 -- Why a line gives no dig, as the notes and repro records name it.
 M.reasons = {
     across = "the goal is above or below, not across",
     perch = "the spot rests on a worm or drum, not on land",
+    ally = "a team mate is in the torch's way",
     air = "no land in front of the torch",
     drop = "the line comes out over a drop",
     thin = "too little land under the line",
@@ -74,9 +94,16 @@ M.reasons = {
 
 -- How far across the torch may dig from `from` on this heading before the line leaves the land over a drop, whether it digs any land, and what stopped it.
 -- `rise` is the line's rise over run, up positive.
-local function safe_run(from, facing, rise, want, drums)
+local function safe_run(from, facing, rise, want, drums, allies)
     local far = math.min(M.reach, want)
     local dug = false
+    -- A team mate on the line rules the whole heading out, not just the part past it: the worm would have to burn through it.
+    for run = 0, far, M.step do
+        local at = { x = from.x + facing * run, y = from.y - rise * run }
+        for _, ally in ipairs(allies) do
+            if (ally.x - from.x) * facing > -M.ally_behind and scoring.distance(ally, at) < M.ally_clear then return 0, false, "ally" end
+        end
+    end
     for run = M.step, far, M.step do
         local x, y = math.floor(from.x + facing * run), math.floor(from.y - rise * run)
         -- The dig keeps clear of oil drums, which the torch would set off.
@@ -85,7 +112,8 @@ local function safe_run(from, facing, rise, want, drums)
         end
         if nav.solid(x, y) then
             -- Inside the land: the tunnel needs land under it too.
-            if not nav.solid(x, y + M.under) then return math.max(0, run - M.padding), dug, "thin" end
+            -- A thin floor the worm may fall through is dug on over when the fall is a safe one.
+            if not nav.solid(x, y + M.under) and not safe_exit(x, y) then return math.max(0, run - M.padding), dug, "thin" end
             dug = true
         elseif dug and not floor_under(x, y) then
             -- Out of the far side of the land: dug through when the worm comes down safely there, else stopped short of it.
@@ -103,7 +131,7 @@ local function safe_run(from, facing, rise, want, drums)
 end
 
 -- The heading from a spot toward the goal and how far it can be dug; nil and the reason when the torch is no use from there.
-local function dig_from(from, goal, min_across)
+local function dig_from(from, goal, min_across, allies)
     local drums = wa.oil.all()
     local dx, dy = goal.x - from.x, goal.y - from.y
     if math.abs(dx) < min_across then return nil, "across" end
@@ -114,7 +142,7 @@ local function dig_from(from, goal, min_across)
     local why
     -- The straight heading first, then flatter ones, which come out of the land less often.
     for _, r in ipairs({ rise, rise / 2, 0 }) do
-        local run, dug, stopped, out = safe_run(from, facing, r, math.abs(dx), drums)
+        local run, dug, stopped, out = safe_run(from, facing, r, math.abs(dx), drums, allies)
         if dug and run >= M.min_dug then
             -- The angle from its tangent, by the series for small angles, as the torch only takes shallow ones.
             return { facing = facing, rise = r, run = run, out = out or false, aim = 0.5 + r * (1 - r * r / 3) * 57.3 / 180 }
@@ -176,6 +204,7 @@ function M.evaluator(turn)
             return 0
         end
         self.reach, self.goal, self.enemy, self.near = reach, goal, enemy, near
+        self.allies = allies_minded(turn)
         self.starts, self.next, self.left, self.why = starts, 1, nil, {}
         self.info = { goal = goal, enemy = enemy, near = near, starts = starts }
         return nil
@@ -187,7 +216,7 @@ function M.evaluator(turn)
         local last = math.min(#self.starts, M.starts)
         for i = self.next, math.min(last, self.next + M.per_frame - 1) do
             local from = self.starts[i]
-            local dig, why = dig_from(from, goal, self.direct and M.direct_min or M.min_across)
+            local dig, why = dig_from(from, goal, self.direct and M.direct_min or M.min_across, self.allies)
             if dig then
                 -- A dig that comes out the far side opens the way on, which counts as much as some distance.
                 local left = scoring.distance({ x = from.x + dig.facing * dig.run, y = from.y - dig.rise * dig.run }, goal) - (dig.out and M.out_bonus or 0)
@@ -206,7 +235,7 @@ function M.evaluator(turn)
         if not plan then
             -- The commonest reason among the spots tried says what kind of place this is.
             local most
-            for _, name in ipairs({ "air", "across", "drop", "thin", "drum", "perch", "no_gain" }) do
+            for _, name in ipairs({ "air", "across", "drop", "thin", "drum", "perch", "ally", "no_gain" }) do
                 if self.why[name] and (not most or self.why[name] > self.why[most]) then most = name end
             end
             self.info.why = self.why
@@ -243,7 +272,7 @@ function M.evaluator(turn)
                     update = function(t)
                         if not nav.ready() then return end
                         local at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
-                        local dig = dig_from(at, plan.goal, plan.min_across)
+                        local dig = dig_from(at, plan.goal, plan.min_across, allies_minded(t))
                         if not dig then
                             -- The rest of the turn is planned again from here, without the torch.
                             t.gave_up = t.gave_up or {}

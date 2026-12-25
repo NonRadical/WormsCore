@@ -35,6 +35,8 @@ function M.preference(worm, action)
     -- "wkai=brain-bomb" is the bombing run's test: no other attack is used, and a worm with no run to fly may still fly somewhere better.
     -- "wkai=brain-tunnel" is the blow torch's test: nothing else is used, and a worm without a torch is given one.
     if ai.arg("wkai") == "brain-tunnel" then return action.name == "tunnel" and 1 or 0 end
+    -- "wkai=allytest" puts a team mate by the worm and allows only the torch and the drill.
+    if ai.arg("wkai") == "allytest" then return ({ tunnel = 0.2, drill = 0.19 })[action.name] or 0 end
     -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
     if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 })[action.name] or 0 end
     if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end

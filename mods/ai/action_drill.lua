@@ -5,6 +5,7 @@
 
 local pause = require("pause")
 local scoring = require("scoring")
+local worms = require("worms")
 
 local M = { name = "drill" }
 
@@ -18,17 +19,19 @@ M.reach = 150       -- Pixels of land one drill gets through.
 M.feet = 7          -- Pixels from a worm's position down to the ground it stands on.
 M.padding = 12      -- Pixels of land kept between the end of the shaft and open air over a drop.
 M.safe_fall = 30    -- Pixels the worm may fall out of the bottom of the shaft.
+M.ally_clear = 26   -- Pixels across the shaft keeps from a team mate: the drill hurts whoever stands by it.
+M.ally_above = 20   -- A team mate this far above the top of the shaft, or below its end, is still by it.
 M.drum_clear = 30   -- Pixels the shaft keeps from an oil drum.
 M.min_gain = 15     -- Pixels nearer to the enemy the end of the shaft must be than the worm is now.
 M.min_dug = 10      -- Pixels moved under which the dig counts as failed.
 M.max_frames = 300  -- The dig is given up after this long.
 
 -- Why a column gives no shaft, as the notes and repro records name it.
-M.reasons = { drop = "the shaft comes out over a drop", drum = "an oil drum by the shaft", short = "too little land to drill", no_gain = "no shaft ends nearer",
+M.reasons = { ally = "a team mate by the shaft", drop = "the shaft comes out over a drop", drum = "an oil drum by the shaft", short = "too little land to drill", no_gain = "no shaft ends nearer",
     beside = "right over the enemy" }
 
 function M.usable(turn)
-    if ai.arg("wkai") == "brain-dig" and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
+    if (ai.arg("wkai") == "brain-dig" or ai.arg("wkai") == "allytest") and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
     if turn.worm:ammo(M.weapon) == 0 then return false, "no pneumatic drill" end
     return true
 end
@@ -88,6 +91,8 @@ function M.evaluator(turn)
         if here then starts[#starts + 1] = here end
         table.sort(starts, function(a, b) return math.abs(a.x - enemy.x) < math.abs(b.x - enemy.x) end)
         self.reach, self.enemy, self.near = reach, enemy, away
+        local traits = turn.profile and turn.profile.traits
+        self.allies = traits and traits.friendly_fire == 0 and {} or worms.allies(turn.worm)
         self.starts, self.next, self.left, self.why = starts, 1, nil, {}
         self.info = { enemy = enemy, near = away, starts = starts }
         return nil
@@ -102,6 +107,10 @@ function M.evaluator(turn)
             if math.abs(from.x - enemy.x) < M.beside then why = "beside"
             elseif enemy.y - from.y < M.min_below then why = "no_gain"
             else depth, why = shaft(from, math.floor(enemy.y - from.y)) end
+            -- A shaft that starts by a team mate, or passes one on the way down, is no plan at all.
+            for _, ally in ipairs(depth and self.allies or {}) do
+                if math.abs(ally.x - from.x) < M.ally_clear and ally.y > from.y - M.ally_above and ally.y < from.y + depth + M.ally_above then depth, why = nil, "ally" end
+            end
             if depth then
                 local left = scoring.distance({ x = from.x, y = from.y + depth }, enemy)
                 if left > self.near - M.min_gain then
@@ -118,7 +127,7 @@ function M.evaluator(turn)
         local plan = self.plan
         if not plan then
             local most
-            for _, name in ipairs({ "drop", "short", "drum", "beside", "no_gain" }) do
+            for _, name in ipairs({ "drop", "short", "drum", "ally", "beside", "no_gain" }) do
                 if self.why[name] and (not most or self.why[name] > self.why[most]) then most = name end
             end
             self.info.why = self.why
