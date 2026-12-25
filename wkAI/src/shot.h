@@ -28,6 +28,7 @@ struct FLand {
 struct FWorld {
     double Gravity = 0.24, Wind = 0; //Pixels per frame, per frame.
     int WaterY = 0x7FFFFFF;
+    const int* Sine = nullptr; //The game's sine table (0x6A1860: 16.16, 1024 steps a circle, read up to index 1281); null = plain sines, a little off the game's launch.
     double FracX = 0, FracY = 0; //The part of a pixel the shooter stands past its whole position: a thrown weapon starts exactly there.
 };
 

@@ -4,6 +4,7 @@ A WormKit module for Worms Armageddon 3.8.1 that starts the game straight into a
 
 ## Scenarios
 
+- **`mixed`:** the quick game as it is, a player's team against a computer team, to see that AI packs leave the player's worms alone.
 - **`cpu-vs-cpu`:** a quick game with the player's team handed to the computer.
 - **`flight`:** nobody plays. The first worm is given a jet pack, asks wkNav for a flight and flies it. The result is one `RESULT PASS|FAIL: ...` line with frames, fuel used against the plan and the furthest distance from the path.
 - **`ai`:** both teams are the computer's and nothing is flown: the worms are left to the AI pack that takes the stock computer's place (see `wkAI`). `-Ai name` is passed on as `wkai=name` for a pack to read with `ai.arg("wkai")`.

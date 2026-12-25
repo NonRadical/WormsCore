@@ -971,12 +971,13 @@ Shot::FLand LandOf(const Nav::FMap& Map) {
     return Land;
 }
 
-//The part of a pixel a position given as a worm or {x=, y=} lies past its whole pixel.
+//What a shot's start needs beyond the whole pixel: the part of a pixel the position (a worm or {x=, y=}) lies past it, and the game's sine table.
 void Fraction(lua_State* L, int Index, Shot::FWorld* World) {
     lua_getfield(L, Index, "x");
     lua_getfield(L, Index, "y");
     World->FracX = lua_tonumber(L, -2) - floor(lua_tonumber(L, -2));
     World->FracY = lua_tonumber(L, -1) - floor(lua_tonumber(L, -1));
+    World->Sine = reinterpret_cast<const int*>(0x6A1860 + Delta);
     lua_pop(L, 2);
 }
 

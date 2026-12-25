@@ -6,6 +6,7 @@
 #               -Runs n flies n matches in the one launch (a new quick game each time); exits 0 when all pass.
 #   ai          nobody plays: the worms are left to AI packs (wkAI.dll); the game is left running.
 #               -Ai name is passed on as wkai=name, which a pack reads with ai.arg("wkai").
+#   mixed       the quick game as it is: a player's team against a computer team; the game is left running.
 param(
     [string]$Scenario = "cpu-vs-cpu",
     [ValidateRange(1, 5)][int]$Level = 3,   # computer strength (cpu-vs-cpu)

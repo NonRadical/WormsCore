@@ -4,8 +4,8 @@
 local M = {}
 
 local shots = {
-    { "grenade", 0.75, 0.5, 3 }, { "grenade", 0.65, 0.8, 5 }, { "grenade", 0.8, 0.3, 2 }, { "grenade", 0.6, 0.6, 4 }, { "grenade", 0.55, 0.4, 3 }, { "grenade", 0.7, 1.0, 5 },
-    { "grenade", 0.9, 0.5, 4 }, { "grenade", 0.5, 0.25, 3 }, { "bazooka", 0.75, 0.5 }, { "bazooka", 0.6, 0.3 },
+    { "grenade", 0.75, 0.5, 3 }, { "grenade", 0.655, 0.83, 5 }, { "grenade", 0.88, 0.475, 2 }, { "grenade", 0.6, 0.6, 4 }, { "grenade", 0.555, 0.415, 3 }, { "grenade", 0.74, 0.625, 5 },
+    { "grenade", 0.9, 0.5, 4 }, { "grenade", 0.5, 0.25, 3 }, { "bazooka", 0.755, 0.515 }, { "bazooka", 0.6, 0.3 },
 }
 local turn, wait, fired = 0, 0, false
 local flight -- The shot in the air: its model path, frames seen, where the two parted.
@@ -15,6 +15,11 @@ M.mask_shown = {}
 local function finish()
     if not flight or flight.done then return end
     flight.done = true
+    -- Every frame of the real flight in 16.16 with the land as it was at the throw, for trying flight rules against offline.
+    if ai.repro and flight.weapon == "grenade" then
+        ai.repro("shot_test", { turn = flight.turn, aim = flight.aim, power = flight.power, facing = flight.facing, from_x = math.floor(flight.from_x * 65536 + 0.5),
+            from_y = math.floor(flight.from_y * 65536 + 0.5), gravity = math.floor(wa.world.gravity() * 65536 + 0.5), parted = flight.parted or 0, frames = flight.all }, true)
+    end
     local model = flight.path[math.min(flight.frames, #flight.path)]
     local off = model and flight.last and math.sqrt((model.x - flight.last.x) * (model.x - flight.last.x) + (model.y - flight.last.y) * (model.y - flight.last.y)) or -1
     wa.log(string.format("SHOT result turn %d %s: %d frames, %d speed changes, parted at frame %s, %.1f px apart at the end", flight.turn, flight.weapon, flight.frames, flight.changes,
@@ -57,6 +62,7 @@ wa.on.missile_frame(function(m)
         end
     end
     flight.frames = flight.frames + 1
+    if flight.frames == 1 then wa.log(string.format("SHOT launch %s aim %.4f power %.4f facing %d: speed %.1f %.1f at %.1f %.1f from %.1f %.1f", flight.weapon, flight.aim, flight.power, flight.facing, m.vx * 65536, m.vy * 65536, m.x * 65536, m.y * 65536, flight.from_x * 65536, flight.from_y * 65536)) end
     local was = flight.last
     if was and (math.abs(m.vx - was.vx) > 0.01 or math.abs(m.vy - was.vy - 0.24) > 0.01) then
         flight.changes = flight.changes + 1
@@ -74,11 +80,26 @@ wa.on.missile_frame(function(m)
         end
     end
     flight.last = { x = m.x, y = m.y, vx = m.vx, vy = m.vy }
+    local f = flight.all
+    f[#f + 1], f[#f + 2], f[#f + 3], f[#f + 4] = math.floor(m.x * 65536 + 0.5), math.floor(m.y * 65536 + 0.5), math.floor(m.vx * 65536 + 0.5), math.floor(m.vy * 65536 + 0.5)
     local model = flight.path[flight.frames]
     if M.verbose then wa.log(string.format("SHOT m %d %.3f %.3f %.4f %.4f model %s", flight.frames, m.x, m.y, m.vx, m.vy, model and string.format("%.2f %.2f", model.x, model.y) or "-")) end
+    flight.recent[#flight.recent + 1] = string.format("%d: real %.3f,%.3f speed %.4f,%.4f model %s", flight.frames, m.x, m.y, m.vx, m.vy, model and string.format("%.3f,%.3f", model.x, model.y) or "-")
     if model and not flight.parted and math.sqrt((model.x - m.x) * (model.x - m.x) + (model.y - m.y) * (model.y - m.y)) > 3 then
         flight.parted = flight.frames
         wa.log(string.format("SHOT parted frame %d: real %.2f,%.2f speed %.3f,%.3f, model %.2f,%.2f", flight.frames, m.x, m.y, m.vx, m.vy, model.x, model.y))
+        -- The frames before it and the land there: r the real one, m the model, w the thrower.
+        for i = math.max(1, #flight.recent - 4), #flight.recent do wa.log("SHOT before " .. flight.recent[i]) end
+        local cx, cy = math.floor(m.x), math.floor(m.y)
+        for y = cy - 9, cy + 9 do
+            local row = {}
+            for x = cx - 14, cx + 14 do
+                row[#row + 1] = (x == cx and y == cy) and "r" or (x == math.floor(model.x) and y == math.floor(model.y)) and "m" or (x == math.floor(flight.from_x) and y == math.floor(flight.from_y)) and "w"
+                    or nav.solid(x, y) and "#" or "."
+            end
+            wa.log(string.format("SHOT at %4d %s", y, table.concat(row)))
+        end
+        wa.log(string.format("SHOT at left column %d", cx - 14))
     end
 end)
 
@@ -95,8 +116,9 @@ function M.on_frame(worm)
     local shot = shots[(turn - 1) % #shots + 1]
     local facing = turn % 4 < 2 and -1 or 1
     local path = ai.shot_path(worm, { weapon = shot[1], aim = shot[2], power = shot[3], facing = facing, wind = wa.world.wind() })
+    if ai.repro_mark then ai.repro_mark() end
     local ok, why = ai.use(worm, shot[1], { aim = shot[2], power = shot[3], fuse = shot[4], facing = facing })
-    flight = { turn = turn, weapon = shot[1], path = path or {}, frames = 0, changes = 0 }
+    flight = { turn = turn, weapon = shot[1], path = path or {}, frames = 0, changes = 0, recent = {}, all = {}, aim = shot[2], power = shot[3], facing = facing, from_x = worm.x, from_y = worm.y }
     wa.log(string.format("SHOT fire turn %d %s aim %.2f power %.2f fuse %s facing %d: %s %s; worm %.3f,%.3f wind %.5f gravity %.5f", turn, shot[1], shot[2], shot[3],
         tostring(shot[4]), facing, tostring(ok), tostring(why), worm.x, worm.y, wa.world.wind(), wa.world.gravity()))
 end

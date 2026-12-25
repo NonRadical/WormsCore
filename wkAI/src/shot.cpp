@@ -36,6 +36,34 @@ FDir Direction(double Aim, int Facing) {
     return {Facing * std::sin(Aim * Pi), std::cos(Aim * Pi)};
 }
 
+//The game's table sine (0x575640) and cosine (0x575670, Offset 0x100) of an angle on a 16-bit circle, between entries in a straight line.
+long long TableSine(const int* T, int Angle, int Offset) {
+    int I = ((Angle >> 6) & 0x3FF) + Offset;
+    return T[I] + ((static_cast<long long>(T[I + 1] - T[I]) * ((Angle & 0x3F) << 10)) >> 16);
+}
+
+//A shot's direction and launch speed in 16.16, as the game works them out (0x51CB60, 0x51C3D0) from the aim and power the worm's fields hold.
+//A worm facing left has its angle mirrored before the table is read, so left and right shots differ by a few units.
+struct FLaunch {
+    long long DX, DY, VX, VY;
+};
+FLaunch Launch(const FWorld& World, double Aim, double Power, int Facing) {
+    const int AimField = static_cast<int>(Aim * 0x10000), PowerField = static_cast<int>((Power > 1 ? 1 : Power) * 0x10000);
+    FLaunch L;
+    if (World.Sine) {
+        const int Angle = (Facing < 0 ? 0x20000 - AimField : AimField) / 2;
+        L.DX = TableSine(World.Sine, Angle, 0);
+        L.DY = TableSine(World.Sine, Angle, 0x100);
+    } else {
+        FDir Dir = Direction(Aim, Facing);
+        L.DX = static_cast<long long>(Dir.X * 65536);
+        L.DY = static_cast<long long>(Dir.Y * 65536);
+    }
+    L.VX = ((L.DX * PowerField) >> 16) * 24;
+    L.VY = ((L.DY * PowerField) >> 16) * 24;
+    return L;
+}
+
 bool Solid(const FLand& Grid, double X, double Y) {
     return Grid.Solid(static_cast<int>(std::floor(X)), static_cast<int>(std::floor(Y)));
 }
@@ -59,9 +87,9 @@ double Distance(double X, double Y, Nav::FPoint To) {
 
 //Flies a shot that goes off on contact; false when it leaves the map.
 bool FlyContact(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, FResult* Out, std::vector<double>* Path = nullptr) {
-    FDir Dir = Direction(Aim, Facing);
-    double X = From.X + World.FracX + Dir.X * Weapon.Start, Y = From.Y + World.FracY + Dir.Y * Weapon.Start;
-    double VX = Dir.X * FullSpeed * Power, VY = Dir.Y * FullSpeed * Power;
+    const FLaunch L = Launch(World, Aim, Power, Facing);
+    double X = From.X + World.FracX + L.DX * Weapon.Start / 65536.0, Y = From.Y + World.FracY + L.DY * Weapon.Start / 65536.0;
+    double VX = L.VX / 65536.0, VY = L.VY / 65536.0;
     double NearX = 0, NearY = 0;
     bool bNear = false, bGrazed = false;
     for (int Frame = 1; Frame <= MaxFrames; ++Frame) {
@@ -100,8 +128,6 @@ const FFixed RestSpeedFixed = 0x6667; //A bounce that leaves |vx| + |vy| under t
 
 FFixed Mul(FFixed A, FFixed B) { return (A * B) >> 16; }
 int Pixel(FFixed V) { return static_cast<int>(V >> 16); }
-//The edge of the pixel a coordinate is in, on the side it was moving to.
-FFixed Edge(FFixed V, FFixed Delta) { return Delta > 0 ? (V | 0xFFFF) : (V & ~static_cast<FFixed>(0xFFFF)); }
 
 struct FBody {
     FFixed X, Y, VX, VY;
@@ -118,70 +144,74 @@ struct FSolid {
         }
         return false;
     }
-    //The game's test for a move from one pixel to another: a thing only stops what is not already overlapping it, or nothing thrown could leave its thrower.
-    //The same held for land in the game: a grenade thrown from a tight spot flew out through the land it started in.
-    bool Blocks(int FromX, int FromY, int X, int Y) const {
-        return (Grid.Touching(X, Y) && !Grid.Touching(FromX, FromY)) || (OnShooter(X, Y) && !OnShooter(FromX, FromY));
-    }
+    //The game's test (0x4FB9D0) at a pixel: land always stops it, another body only when the two did not overlap where this stretch began.
+    bool Blocks(bool bOnShooterAtStart, int X, int Y) const { return Grid.Touching(X, Y) || (!bOnShooterAtStart && OnShooter(X, Y)); }
 };
 
-//The game's sweep (0x4FBDC0): moves the body along its speed for the rest of the frame, a pixel of the longer axis at a time.
+//The game's sweep (0x4FBDC0), checked frame for frame against 4192 recorded frames of real throws: moves the body along its speed for the rest of the frame.
+//The longer axis goes a whole pixel at a time (the last step straight to the target) and the other follows in proportion.
 //Returns 0 when nothing was hit, 1 for a floor or ceiling, 2 for a wall; Remaining is the share of the frame still to fly.
 int Sweep(const FSolid& Solid, FBody& B, FFixed& Remaining) {
-    const FFixed TX = B.X + Mul(B.VX, Remaining), TY = B.Y + Mul(B.VY, Remaining);
-    const FFixed DX = TX - B.X, DY = TY - B.Y;
+    const FFixed DX = Mul(B.VX, Remaining), DY = Mul(B.VY, Remaining);
+    const FFixed TX = B.X + DX, TY = B.Y + DY;
     if (Pixel(TX) == Pixel(B.X) && Pixel(TY) == Pixel(B.Y)) {
         B.X = TX;
         B.Y = TY;
         Remaining = 0;
         return 0;
     }
-    const bool bXMajor = std::llabs(DX) >= std::llabs(DY);
-    FFixed& M = bXMajor ? B.X : B.Y;
-    FFixed& N = bXMajor ? B.Y : B.X;
-    const FFixed DM = bXMajor ? DX : DY, DN = bXMajor ? DY : DX, TM = bXMajor ? TX : TY;
-    const FFixed M0 = M, N0 = N;
+    const bool bOnShooter = Solid.OnShooter(Pixel(B.X), Pixel(B.Y));
+    const bool bXMajor = !(std::llabs(DX) < std::llabs(DY));
+    const FFixed M0 = bXMajor ? B.X : B.Y, N0 = bXMajor ? B.Y : B.X;
+    const FFixed DM = bXMajor ? DX : DY, DN = bXMajor ? DY : DX, TM = bXMajor ? TX : TY, TN = bXMajor ? TY : TX;
     auto Test = [&](FFixed Major, FFixed Minor) {
-        return bXMajor ? Solid.Blocks(Pixel(B.X), Pixel(B.Y), Pixel(Major), Pixel(Minor)) : Solid.Blocks(Pixel(B.X), Pixel(B.Y), Pixel(Minor), Pixel(Major));
+        return bXMajor ? Solid.Blocks(bOnShooter, Pixel(Major), Pixel(Minor)) : Solid.Blocks(bOnShooter, Pixel(Minor), Pixel(Major));
     };
-    FFixed Done = 0;
-    while (M != TM) {
-        FFixed Next = DM > 0 ? (M | 0xFFFF) + 1 : (M & ~static_cast<FFixed>(0xFFFF)) - 1;
-        if (DM > 0 ? Next > TM : Next < TM) Next = TM;
-        const FFixed Share = ((Next - M0) << 16) / DM;
-        if (Pixel(Next) != Pixel(M) && Test(Next, N)) {
-            M = Edge(M, DM);
+    auto Put = [&](FFixed Major, FFixed Minor) {
+        B.X = bXMajor ? Major : Minor;
+        B.Y = bXMajor ? Minor : Major;
+    };
+    const FFixed Whole = ~static_cast<FFixed>(0xFFFF);
+    const FFixed Step = M0 >= TM ? -One : One;
+    FFixed LastM = M0, LastN = N0, Done = 0;
+    for (;;) {
+        const FFixed Next = std::llabs(TM - LastM) >= One ? ((LastM + Step) & Whole) : TM;
+        //The longer axis is tested every step with the other axis where it was; a hit costs the time up to the step before.
+        if (Test(Next, LastN)) {
+            Put(Step < 0 ? (LastM & Whole) : (LastM | 0xFFFF), LastN);
             Remaining -= Mul(Remaining, Done);
             return bXMajor ? 2 : 1;
         }
-        const FFixed Side = N0 + Mul(DN, Share);
-        if (Pixel(Side) != Pixel(N) && Test(Next, Side)) {
-            N = Edge(N, DN);
-            M = Next;
-            Remaining -= Mul(Remaining, Share);
+        LastM = Next;
+        Done = ((std::llabs(DM) - std::llabs(TM - Next)) << 16) / std::llabs(DM);
+        const FFixed Side = N0 + Mul(DN, Done);
+        if (Pixel(Side) != Pixel(LastN) && Test(Next, Side)) {
+            Put(Next, TN < N0 ? (LastN & Whole) : (LastN | 0xFFFF));
+            Remaining -= Mul(Remaining, Done);
             return bXMajor ? 1 : 2;
         }
-        M = Next;
-        N = Side;
-        Done = Share;
+        LastN = Side;
+        if (Next == TM) break;
     }
+    B.X = TX;
+    B.Y = TY;
     Remaining = 0;
     return 0;
 }
 
 //Flies a bouncing shot as the game does (frame 0x4FCDF0, bounce 0x4FF490) and notes where it is when each fuse length runs out; a place off the map is marked by Frames = 0.
 void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, double Aim, double Power, int Facing, FResult At[MaxFuse], std::vector<double>* Path = nullptr) {
-    FDir Dir = Direction(Aim, Facing);
+    const FLaunch L = Launch(World, Aim, Power, Facing);
     static const Nav::FBody Worm = Nav::DefaultBody();
     const FSolid Solid = {Grid, From, Worm};
-    FBody B = {(static_cast<FFixed>(From.X) << 16) + static_cast<FFixed>(World.FracX * 65536), (static_cast<FFixed>(From.Y) << 16) + static_cast<FFixed>(World.FracY * 65536), static_cast<FFixed>(Dir.X * FullSpeed * Power * 65536), static_cast<FFixed>(Dir.Y * FullSpeed * Power * 65536)};
+    FBody B = {(static_cast<FFixed>(From.X) << 16) + static_cast<FFixed>(World.FracX * 65536), (static_cast<FFixed>(From.Y) << 16) + static_cast<FFixed>(World.FracY * 65536), L.VX, L.VY};
     const FFixed Gravity = std::llround(World.Gravity * 65536);
     int Bounces = 0;
     bool bLost = false;
     for (int Frame = 1; Frame <= MaxFuse * FuseFrames; ++Frame) {
         if (!bLost) {
             //Lying still on land it is left alone.
-            if (B.VX || B.VY || !Grid.Touching(Pixel(B.X), Pixel(B.Y) + 1)) B.VY += Gravity;
+            if (B.VX || B.VY || !Solid.Blocks(Solid.OnShooter(Pixel(B.X), Pixel(B.Y)), Pixel(B.X), Pixel(B.Y) + 1)) B.VY += Gravity;
             //At most two stretches a frame: after a first bounce the rest of the frame is flown at the new speed, after a second it is lost.
             FFixed Remaining = One;
             for (int Hits = 0; Hits < 2 && Remaining; ++Hits) {
