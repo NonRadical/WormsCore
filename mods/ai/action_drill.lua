@@ -157,6 +157,8 @@ function M.evaluator(turn)
                         local at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
                         local depth = shaft(at, math.floor(plan.enemy.y - at.y))
                         if not depth then return failed(t, string.format("no shaft from %d,%d, where the worm ended up", at.x, at.y)) end
+                        -- A failure is kept with the land as it was before the drill changed it.
+                        if ai.repro_mark then t.marked = ai.repro_mark() ~= false end
                         local ok, why = ai.use(t.worm, M.weapon)
                         if ok then
                             plan.depth, plan.at = depth, at

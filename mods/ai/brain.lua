@@ -148,7 +148,7 @@ local base = {
             -- A turn that failed, or that found nothing to do for a reason worth a look, is kept with its land for study.
             if ai.repro and (t.action and not t.ok or not t.action and t.problem) then
                 ai.repro(t.action and "brain_fail" or "brain_idle", { turn = t.number, worm = t.worm, start = t.start, action = t.action, result = tostring(t.result),
-                    enemies = t.enemies, actions = t.notes, plan = t.best and t.best.evaluator.info })
+                    enemies = t.enemies, actions = t.notes, plan = t.best and t.best.evaluator.info }, t.marked or false)
             end
             -- The tunnel test is over once every worm has stopped digging: the match is left instead of idling on.
             idle_run = (t.ok or t.action) and 0 or idle_run + 1

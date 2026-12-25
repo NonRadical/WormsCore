@@ -31,8 +31,11 @@ M.breakout = 8       -- Pixels past the far side of the land a dig goes on, so t
 M.out_bonus = 40     -- Pixels a dig that comes out the far side counts as nearer the goal.
 M.sunk_within = 16   -- Pixels above the line the floor may be for a worm sunk into it after a dig.
 M.under = 10         -- Land must reach this far under the line, or the tunnel's floor is too thin.
+M.feet = 10          -- Pixels under a worm's position where what it stands on is looked at.
+M.perch = 5          -- An obstacle this near that point is what the worm stands on.
 M.min_dug = 10       -- Pixels moved under which the dig counts as failed.
-M.min_distance = 50  -- Pixels: nearer than this to the spot, digging is not worth the turn.
+M.min_distance = 50  -- Pixels: with the floor round the enemy nearer than this, the dig goes at the enemy itself.
+M.direct_min = 14    -- Pixels across from the enemy under which there is nothing left to dig.
 M.max_rise = 0.36    -- The steepest the torch is aimed, as rise over run (20 degrees).
 M.max_frames = 300   -- The dig is given up after this long.
 
@@ -61,6 +64,7 @@ end
 -- Why a line gives no dig, as the notes and repro records name it.
 M.reasons = {
     across = "the goal is above or below, not across",
+    perch = "the spot rests on a worm or drum, not on land",
     air = "no land in front of the torch",
     drop = "the line comes out over a drop",
     thin = "too little land under the line",
@@ -99,10 +103,12 @@ local function safe_run(from, facing, rise, want, drums)
 end
 
 -- The heading from a spot toward the goal and how far it can be dug; nil and the reason when the torch is no use from there.
-local function dig_from(from, goal)
+local function dig_from(from, goal, min_across)
     local drums = wa.oil.all()
     local dx, dy = goal.x - from.x, goal.y - from.y
-    if math.abs(dx) < M.min_across then return nil, "across" end
+    if math.abs(dx) < min_across then return nil, "across" end
+    -- A worm standing on another worm or a drum steps off it as the torch moves it, falls and the torch goes out.
+    if nav.obstacle_near({ x = from.x, y = from.y + M.feet }, nil, M.perch) then return nil, "perch" end
     local facing = dx < 0 and -1 or 1
     local rise = math.max(-M.max_rise, math.min(M.max_rise, -dy / math.abs(dx)))
     local why
@@ -148,14 +154,14 @@ function M.evaluator(turn)
                 end
             end
         end
-        if not goal then
-            self.note = "no floor round worm " .. enemy.id
-            return 0
-        end
-        if near < M.min_distance then
-            self.quiet = true
-            self.note = string.format("already %d px from the floor round worm %d", math.floor(near), enemy.id)
-            return 0
+        -- No floor round it (an enemy at the bottom of a drilled shaft), or floor on this worm's side of a wall: then the dig goes at the enemy itself.
+        if not goal or near < M.min_distance then
+            if away < M.direct_min or nav.sees(worm, enemy) then
+                self.quiet = true
+                self.note = string.format("already %d px from worm %d with nothing between", math.floor(away), enemy.id)
+                return 0
+            end
+            goal, near, self.direct = { x = math.floor(enemy.x), y = math.floor(enemy.y) }, away, true
         end
         -- Where to dig from: the ground this worm can walk to, nearest to the goal first.
         local reach = nav.reach(worm, { seconds = ai.turn_status():time_remaining() * M.walk_share })
@@ -181,7 +187,7 @@ function M.evaluator(turn)
         local last = math.min(#self.starts, M.starts)
         for i = self.next, math.min(last, self.next + M.per_frame - 1) do
             local from = self.starts[i]
-            local dig, why = dig_from(from, goal)
+            local dig, why = dig_from(from, goal, self.direct and M.direct_min or M.min_across)
             if dig then
                 -- A dig that comes out the far side opens the way on, which counts as much as some distance.
                 local left = scoring.distance({ x = from.x + dig.facing * dig.run, y = from.y - dig.rise * dig.run }, goal) - (dig.out and M.out_bonus or 0)
@@ -189,7 +195,7 @@ function M.evaluator(turn)
                     why = "no_gain"
                 elseif not self.left or left < self.left then
                     self.left = left
-                    self.plan = { reach = self.reach, from = from, goal = goal, enemy = self.enemy, dig = dig, stay = scoring.distance(from, worm) < 4 }
+                    self.plan = { min_across = self.direct and M.direct_min or M.min_across, reach = self.reach, from = from, goal = goal, enemy = self.enemy, dig = dig, stay = scoring.distance(from, worm) < 4 }
                 end
             end
             if why then self.why[why] = (self.why[why] or 0) + 1 end
@@ -200,7 +206,7 @@ function M.evaluator(turn)
         if not plan then
             -- The commonest reason among the spots tried says what kind of place this is.
             local most
-            for _, name in ipairs({ "air", "across", "drop", "thin", "drum", "no_gain" }) do
+            for _, name in ipairs({ "air", "across", "drop", "thin", "drum", "perch", "no_gain" }) do
                 if self.why[name] and (not most or self.why[name] > self.why[most]) then most = name end
             end
             self.info.why = self.why
@@ -237,7 +243,7 @@ function M.evaluator(turn)
                     update = function(t)
                         if not nav.ready() then return end
                         local at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
-                        local dig = dig_from(at, plan.goal)
+                        local dig = dig_from(at, plan.goal, plan.min_across)
                         if not dig then
                             -- The rest of the turn is planned again from here, without the torch.
                             t.gave_up = t.gave_up or {}
@@ -246,6 +252,8 @@ function M.evaluator(turn)
                             wa.log(string.format("BRAIN turn %d: %s, planning again", t.number or 0, t.note))
                             return "await_ready"
                         end
+                        -- A failure is kept with the land as it was before the torch changed it.
+                        if ai.repro_mark then t.marked = ai.repro_mark() ~= false end
                         local ok, why = ai.use(t.worm, M.weapon, { aim = dig.aim, facing = dig.facing })
                         if ok then
                             plan.dig, plan.at = dig, at
