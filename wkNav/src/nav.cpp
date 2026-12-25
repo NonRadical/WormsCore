@@ -155,13 +155,28 @@ bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FP
     const int XStart = X * 0x10000, YStart = Y * 0x10000;
     int LastY = YStart, Px = X, Py = Y;
     bool bInHazard = (Cell(X, Y) & ECell::Hazard) != 0; //A jump may leave a hazard zone, not enter one.
+    //The sampled flight below only sorts out the hopeless ones cheaply; the game's own stepping decides.
+    auto Lands = [&](FPoint* Landing, int* Frames) {
+        FPoint Land;
+        int Taken = 0;
+        if (!JumpSure(X, Y, Vx, Vy, &Land, &Taken)) return false;
+        for (const FSolidBox& B : Rules.Solids)
+            if (Land.X + SolidNear >= B.Left && Land.X - SolidNear <= B.Right && Land.Y + SolidUnder >= B.Top && Land.Y - SolidUnder <= B.Bottom) return false;
+        if ((Cell(Land.X, Land.Y) & ECell::Hazard) && !bInHazard) return false;
+        if (Landing) *Landing = Land;
+        if (Frames) *Frames = Taken;
+        return true;
+    };
     for (int T = 0x10000; T < Rules.JumpFrames * 0x10000; T += 0x10000) {
         int Fx = XStart + Mul16(Vx, T);
         int Fy = YStart + Mul16(Rules.Gravity, Mul16(T + 0x10000, T)) / 2 + Mul16(Vy, T);
         int Speed = Fy - LastY;
         LastY = Fy;
         int Ix = Fx >> 16, Iy = Fy >> 16;
-        if ((Ix != Px || Iy != Py) && !IsFree(Ix, Iy)) return false;
+        //A fast fall goes into the floor between two samples: that is a landing for the exact flight to judge.
+        const bool bSunk = (Ix != Px || Iy != Py) && !IsFree(Ix, Iy);
+        if (bSunk && Speed < 0x10000) return false;
+        if (bSunk) return Speed < Rules.MaxFallSpeed && Lands(Landing, Frames);
         //Clear of the ground, the worm must also fit a little to either side.
         if (Rules.JumpClear > 0 && IsFree(Ix, Iy + GroundNear) && (!IsFree(Ix - Rules.JumpClear, Iy) || !IsFree(Ix + Rules.JumpClear, Iy))) return false;
         const bool bHazard = (Cell(Ix, Iy) & ECell::Hazard) != 0;
@@ -173,15 +188,7 @@ bool FMap::Jump(int X, int Y, int Dir, int Kind, FPoint* Landing, std::vector<FP
         if (Speed < 0x10000) continue;
         if (Speed >= Rules.MaxFallSpeed) return false;
         if (IsFree(Ix, Iy + 2)) continue;
-        //The sampled flight above only sorts out the hopeless ones cheaply; the game's own stepping decides.
-        FPoint Land;
-        int Taken = 0;
-        if (!JumpSure(X, Y, Vx, Vy, &Land, &Taken)) return false;
-        for (const FSolidBox& B : Rules.Solids)
-            if (Land.X + SolidNear >= B.Left && Land.X - SolidNear <= B.Right && Land.Y + SolidUnder >= B.Top && Land.Y - SolidUnder <= B.Bottom) return false;
-        if (Landing) *Landing = Land;
-        if (Frames) *Frames = Taken;
-        return true;
+        return Lands(Landing, Frames);
     }
     return false;
 }

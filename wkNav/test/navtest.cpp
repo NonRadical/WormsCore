@@ -141,6 +141,35 @@ int main(int Argc, char** Argv) {
             if (abs(L.X0 - Sx) <= 3 && abs(L.Y0 - Sy) <= 3) printf("link kind %d dir %d: %d,%d -> %d,%d\n", static_cast<int>(L.Kind), L.Dir, L.X0, L.Y0, L.X1, L.Y1);
     }
 
+    //NAVTEST_JUMPS=x,y says for each jump from the platform by a spot what became of it.
+    if (const char* Spot = getenv("NAVTEST_JUMPS")) {
+        int Sx = 0, Sy = 0;
+        sscanf_s(Spot, "%d,%d", &Sx, &Sy);
+        int Id = -1;
+        for (int Dy = 0; Dy <= 24 && Id < 0; ++Dy)
+            for (int Sign = -1; Sign <= 1 && Id < 0; Sign += 2) Id = Map.Platform(Sx, Sy + Sign * Dy);
+        if (Id < 0) printf("no platform by %d,%d\n", Sx, Sy);
+        for (int I = 0; Id >= 0 && I < Map.Platforms[Id].Count; ++I) {
+            const Nav::FPlatform& P = Map.Platforms[Id];
+            int X0 = P.X0 + I, Y0 = Map.PlatformY(P, X0);
+            for (int Kind = 0; Kind < 3; ++Kind) {
+                for (int Dir = -1; Dir <= 1; Dir += 2) {
+                    const int Vx = Map.Rules.JumpVx[Kind] * Dir, Vy = Map.Rules.JumpVy[Kind];
+                    Nav::FPoint Land = {0, 0}, Mid = {0, 0};
+                    std::vector<Nav::FPoint> Path;
+                    bool bJump = Map.Jump(X0, Y0, Dir, Kind, &Land, &Path);
+                    bool bMid = Map.JumpLands(X0 * 0x10000 + 0x8000, Y0 * 0x10000, Vx, Vy, &Mid, nullptr);
+                    bool bSure = Map.JumpSure(X0, Y0, Vx, Vy, &Land, nullptr);
+                    Nav::FPoint End = Path.empty() ? Nav::FPoint{X0, Y0} : Path.back();
+                    printf("jump from %d,%d kind %d dir %2d: flat %d, link test %d, sampled flight %d points to %d,%d, exact flight %d at %d,%d, sure %d", X0, Y0, Kind, Dir,
+                           Map.Flat(X0, Y0), bJump, static_cast<int>(Path.size()), End.X, End.Y, bMid, Mid.X, Mid.Y, bSure);
+                    if (bMid) printf(", landing: platform %d, cell %x, flat %d", Map.Platform(Mid.X, Mid.Y), Map.Cell(Mid.X, Mid.Y), Map.Flat(Mid.X, Mid.Y));
+                    printf("\n");
+                }
+            }
+        }
+    }
+
     //Edges must cover their platform end to end and stay within the tolerance of the standing positions.
     int Bad = 0;
     double Worst = 0;

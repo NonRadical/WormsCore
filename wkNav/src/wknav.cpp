@@ -882,7 +882,7 @@ void UpdateJumpShapes() {
     bJumpShapesValid = true;
     JumpShapes.clear();
     for (const Nav::FLink& Link : Current->Map.Links)
-        if (Nav::IsJump(Link.Kind)) AddJump(Current->Map, Link, ColorAllJumps, JumpShapes);
+        if (Nav::IsJump(Link.Kind) && !Current->Map.Platforms[Link.From].bWet) AddJump(Current->Map, Link, ColorAllJumps, JumpShapes);
 }
 
 //Compare our "worm fits here" with WA's collision test at scattered positions, in and around the map.
