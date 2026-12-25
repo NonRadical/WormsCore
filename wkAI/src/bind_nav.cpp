@@ -1023,7 +1023,36 @@ void Fraction(lua_State* L, int Index, Shot::FWorld* World) {
     lua_pop(L, 2);
 }
 
-//ai.shot(from, target, {weapon=, wind=, gravity=, error=}): the aim and power that send the weapon nearest to the target, or nil when none stays on the map.
+//The script's rate function and the table it is handed each time, by their places on the stack.
+struct FLuaJudge {
+    lua_State* L;
+    int Function, Flight;
+};
+
+//Calls rate(x, y, shot); the table is the same one every time, filled in again.
+double RateInLua(void* User, const Shot::FResult& R) {
+    const FLuaJudge& J = *static_cast<FLuaJudge*>(User);
+    lua_State* L = J.L;
+    lua_pushvalue(L, J.Function);
+    lua_pushnumber(L, R.X);
+    lua_pushnumber(L, R.Y);
+    const char* const Names[] = {"miss", "aim", "power", "frames", "bounces", "fuse", "expected_miss", "worst_miss", "closest"};
+    const double Values[] = {R.Miss, R.Aim, R.Power, static_cast<double>(R.Frames), static_cast<double>(R.Bounces), static_cast<double>(R.Fuse), R.ExpectedMiss, R.WorstMiss, R.Closest};
+    for (int I = 0; I < 9; ++I) {
+        lua_pushnumber(L, Values[I]);
+        lua_setfield(L, J.Flight, Names[I]);
+    }
+    lua_pushboolean(L, R.bGrazes);
+    lua_setfield(L, J.Flight, "grazes");
+    lua_pushvalue(L, J.Flight);
+    lua_call(L, 3, 1);
+    if (!lua_isnumber(L, -1)) luaL_error(L, "the rate function of ai.shot must return a number");
+    const double Value = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    return Value;
+}
+
+//ai.shot(from, target, {weapon=, wind=, gravity=, error=, rate=}): the aim and power that send the weapon nearest to the target, or nil when none stays on the map.
 int AiShot(lua_State* L) {
     int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
     luaL_argcheck(L, ToPosition(L, 1, &X0, &Y0), 1, "a worm or a position {x=, y=} is expected");
@@ -1051,10 +1080,18 @@ int AiShot(lua_State* L) {
         if (lua_getfield(L, Table, "fuse") == LUA_TNUMBER) Error.Fuse = static_cast<int>(lua_tonumber(L, -1));
         lua_pop(L, 3);
     }
-    lua_pop(L, 4);
+    //rate = function(x, y, shot): the script's own value of a shot meant to go off there, which the shot is then picked by.
+    lua_settop(L, 3);
+    FLuaJudge Lua = {L, 4, 5};
+    Shot::FJudge Judge;
+    if (lua_getfield(L, 3, "rate") == LUA_TFUNCTION) {
+        Judge.Rate = RateInLua;
+        Judge.User = &Lua;
+    }
+    lua_createtable(L, 0, 10);
     Shot::FLand Land = LandOf(L, Snapshot);
     Shot::FResult Result;
-    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Error, &Result)) {
+    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Error, &Judge, &Result)) {
         lua_pushnil(L);
         return 1;
     }
@@ -1082,6 +1119,10 @@ int AiShot(lua_State* L) {
         lua_setfield(L, -2, "worst_miss");
         lua_pushnumber(L, Result.Closest);
         lua_setfield(L, -2, "closest");
+    }
+    if (Result.bJudged) {
+        lua_pushnumber(L, Result.Value);
+        lua_setfield(L, -2, "value");
     }
     return 1;
 }

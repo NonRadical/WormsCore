@@ -5,6 +5,7 @@
 local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
+local profiles = require("profiles")
 
 local M = {}
 
@@ -12,8 +13,6 @@ M.max_spots = 12       -- Firing spots tried per search, spread over the reach b
 M.max_targets = 2      -- Enemies tried per firing spot, nearest first.
 M.spot_step = 12       -- Pixels between the spots asked of a reach.
 M.spots_per_frame = 2  -- Firing spots rated in one frame of planning, unless the action says (a shell is worked out faster than a throw).
-M.aim_error = nil      -- { aim =, power =, fuse = }: how far off a shot may be fired; shots are then picked for how they hold up under it. "wkai=brain-error" sets one.
-if ai.arg("wkai") == "brain-error" then M.aim_error = { aim = 0.02, power = 0.05, fuse = 1 } end
 M.min_hit = 0.35       -- Lowest hit quality (1 = goes off on the target, 0 = hurts_within pixels away) worth a turn.
 M.graze_penalty = 0.3  -- Hit quality a shot loses for passing close by land in flight.
 M.bounce_penalty = 0.05 -- Hit quality a grenade loses for each bounce after the first: a small change in the land changes every bounce after it.
@@ -117,17 +116,24 @@ function M.action(config)
 
     -- The best shot from a position at any of the nearest enemies, with its hit quality; nil when none is worth it.
     -- `tried` (optional) gets one entry per target saying how its shot came out, for the notes and repro records.
+    -- How good a shot is, and how far off it may be fired, come from the worm's profile (turn.profile).
     local function aim(from, turn, tried)
         local best
+        local mind = turn.profile or profiles.sharp
+        -- A worm with no foresight does not pick its shots for how they hold up under its own aim error.
+        local foreseen = mind.traits.foresight > 0 and mind.aim_error or nil
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
             local started = ai.clock_ms()
-            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = M.aim_error })
+            -- A shell fired to dig is rated by its miss alone.
+            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = foreseen,
+                rate = not config.blast and mind.rate_shot({ from = from, target = target, allies = turn.allies or {}, hurts_within = config.hurts_within,
+                    keep_clear = config.keep_clear }) or nil })
             M.solve_ms, M.solves = M.solve_ms + ai.clock_ms() - started, M.solves + 1
             local why = "no_flight"
             if shot then
                 -- A shot that passes close by land on its way is worth less: the real one may clip it.
-                -- With an aim error the miss to expect counts, not the perfect flight's.
-                local hit = 1 - (shot.expected_miss or shot.miss) / config.hurts_within - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
+                -- The profile's own value of the shot; a shell fired to dig has none.
+                local hit = (shot.value or 1 - (shot.expected_miss or shot.miss) / config.hurts_within) - (shot.grazes and M.graze_penalty or 0) - math.max(0, (shot.bounces or 0) - 1) * M.bounce_penalty
                 local missed = hit < M.min_hit
                 if config.blast then
                     -- Digging with the shell: any hole that is well nearer to the enemy than the worm is counts, the nearer the better.
@@ -135,7 +141,9 @@ function M.action(config)
                     missed = shot.miss > away - config.min_gain
                     hit = config.hole_value * scoring.clamp(1 - shot.miss / math.max(away, 1))
                 end
-                why = missed and "misses" or math.min(scoring.distance(shot, from), shot.closest or 1e9) < config.keep_clear and "too_close" or near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
+                -- A worm that does not mind friendly fire fires by a team mate; none fires where it means to hit itself.
+                why = missed and "misses" or math.min(scoring.distance(shot, from), foreseen and shot.closest or 1e9) < config.keep_clear and "too_close"
+                    or mind.traits.friendly_fire > 0 and near_any(turn.allies, shot, config.keep_clear) and "ally" or "ok"
                 if why == "ok" and (not best or hit > best.hit) then best = { shot = shot, target = target, hit = hit } end
             end
             if tried then
@@ -267,9 +275,9 @@ function M.action(config)
                             if not plan.fired_shot then
                                 -- A throw starts at the worm's exact place, and a part of a pixel there changes where it bounces.
                                 plan.exact = { x = t.worm.x, y = t.worm.y }
-                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm) })
+                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm), profile = t.profile })
                                 -- The plan was made for the spot's pixel, and the part of a pixel the worm stands on can undo it: then any enemy will do.
-                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm) }) end
+                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm), profile = t.profile }) end
                                 if not found then
                                     -- The rest of the turn is planned again from here, without this weapon.
                                     t.gave_up = t.gave_up or {}
@@ -278,7 +286,9 @@ function M.action(config)
                                     wa.log(string.format("BRAIN turn %d: %s, planning again", t.number or 0, t.note))
                                     return "await_ready"
                                 end
-                                plan.fired_shot = M.aim_error and ai.apply_aim_error(found.shot, M.aim_error) or found.shot
+                                -- The worm's aim error goes on whether or not it planned for it.
+                                plan.aim_error = t.profile and t.profile.aim_error
+                                plan.fired_shot = plan.aim_error and ai.apply_aim_error(found.shot, plan.aim_error) or found.shot
                             end
                             local shot = plan.fired_shot
                             local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse, charge = true })
@@ -290,7 +300,7 @@ function M.action(config)
                                     if ai.repro_mark then ai.repro_mark() end
                                     watched.path = ai.shot_path(plan.exact, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
                                     -- A shot fired off its aim is checked against the model's flight of what was fired, not against the plan.
-                                    local ends = M.aim_error and (watched.path[shot.fuse and shot.fuse * 50 or #watched.path])
+                                    local ends = plan.aim_error and (watched.path[shot.fuse and shot.fuse * 50 or #watched.path])
                                     if ends then watched.planned = { x = math.floor(ends.x), y = math.floor(ends.y) } end
                                 end
                                 return "charge"

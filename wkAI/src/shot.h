@@ -53,6 +53,15 @@ struct FResult {
     double ExpectedMiss = 0;   //The miss to expect with that error: the average over flights with aim and power off to each side.
     double WorstMiss = 0;      //The largest miss among those flights.
     double Closest = 0;        //The nearest to the shooter any of them goes off.
+    bool bJudged = false;      //A judge rated it.
+    double Value = 0;          //What the judge gave it.
+};
+
+//Rates a try by where it means to go off, higher is better: with one the solver picks by this value and no longer by the miss.
+//It is asked about the try as aimed only, never about the flights off its aim, whose outcome it is handed as ExpectedMiss, WorstMiss and Closest.
+struct FJudge {
+    double (*Rate)(void* User, const FResult& Try) = nullptr;
+    void* User = nullptr;
 };
 
 //How far off a shot may be when it is fired: aim and power in their own 0 to 1 units, fuse in seconds.
@@ -66,6 +75,7 @@ void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FP
 
 //The try that goes off nearest the target; false when no try goes off on the map.
 //With an error the best tries are flown again with aim and power off to each side, and the one with the lowest expected miss wins.
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, FResult* Out);
+//With a judge those tries are rated by it, and the one with the highest value wins.
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out);
 
 }

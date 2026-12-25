@@ -151,6 +151,30 @@ local function check_aim_error()
     wa.log(string.format("SELFTEST aim error: aim off by up to %.3f of 0.05, power %.3f of 0.1, fuse 2/3/4 in %d/%d/%d of 200", most_aim, most_power, fuses[2] or 0, fuses[3] or 0, fuses[4] or 0))
 end
 
+-- A rate function must be asked about explosions, decide the pick and come back in the result.
+local function check_rate(worm)
+    local target = worms.enemies(worm)[1]
+    if not target then return end
+    for _, weapon in ipairs({ "bazooka", "grenade" }) do
+        local plain = ai.shot(worm, target, { weapon = weapon, wind = wa.world.wind() })
+        local calls, seen = 0, nil
+        -- Explosions to the left of the target are worth more the further left they are, within 60 px.
+        local rated = ai.shot(worm, target, { weapon = weapon, wind = wa.world.wind(), rate = function(x, y, flight)
+            calls = calls + 1
+            seen = seen or (type(flight.miss) == "number" and type(flight.aim) == "number" and flight.expected_miss == flight.miss)
+            return math.abs(x - (target.x - 30)) < 60 and math.abs(y - target.y) < 60 and (target.x - x) / 60 or -1
+        end })
+        check((plain == nil) == (rated == nil), weapon .. ": a rate function changed whether there is a shot")
+        if rated then
+            check(calls > 0 and seen, weapon .. ": the rate function was not called with a flight")
+            check(rated.value ~= nil, weapon .. ": no value in a rated shot")
+            check(rated.value < 0 or rated.x <= plain.x + 1, weapon .. ": the rated shot is not the one the rate function likes")
+            wa.log(string.format("SELFTEST rate %s: %d calls, plain goes off at %d,%d (miss %.0f), rated at %d,%d (miss %.0f, value %.2f)", weapon, calls, plain.x, plain.y, plain.miss,
+                rated.x, rated.y, rated.miss, rated.value))
+        end
+    end
+end
+
 function M.on_turn(worm)
     checked = false
 end
@@ -162,6 +186,7 @@ function M.on_frame(worm)
     M.run(worm)
     check_obstacles(worm)
     check_aim_error()
+    check_rate(worm)
 end
 
 return M

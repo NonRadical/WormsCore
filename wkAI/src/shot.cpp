@@ -287,6 +287,8 @@ void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, doubl
 struct FTry {
     FResult Result;
     double Cost = 0;
+    double Tie = 0; //Decides between equal costs: the cost by the miss, when a judge's value is the cost.
+    bool Beats(const FTry& Other) const { return Cost < Other.Cost || (Cost == Other.Cost && Tie < Other.Tie); }
 };
 
 struct FTries {
@@ -347,6 +349,7 @@ struct FRater {
     const FWeapon& Weapon;
     Nav::FPoint From, Target;
     const FError& Error;
+    const FJudge* Judge;
 
     //How far from the target one flight goes off, and how near the shooter; a flight that leaves the map counts as a miss by the whole distance.
     void Count(const FResult& R, bool bOnMap, double Weight, double& Sum, double& Worst, double& Closest) const {
@@ -375,11 +378,16 @@ struct FRater {
     }
 
     //Fills in what to expect of a try when aim and power are off by up to the error, and makes that its cost.
+    //A judge is then asked once, about the place the try itself goes off, and its value becomes the cost.
     void Rate(FTry& T) const {
         //Shares of the error flown: out along each axis and into each corner, the try itself counted twice.
         static const double Shares[][2] = {{0.7, 0}, {-0.7, 0}, {0, 0.7}, {0, -0.7}, {0.5, 0.5}, {0.5, -0.5}, {-0.5, 0.5}, {-0.5, -0.5}};
-        double Sum = 0, Weights = 2, Worst = 0, Closest = 1e30;
-        Fly(T.Result, 0, 0, 2, Sum, Worst, Closest);
+        double Sum = T.Result.Miss * 2, Weights = 2, Worst = T.Result.Miss, Closest = Distance(T.Result.X, T.Result.Y, From);
+        //A fuse that may be off moves even the perfect throw.
+        if (Weapon.bBounces && Error.Fuse > 0) {
+            Sum = 0, Worst = 0;
+            Fly(T.Result, 0, 0, 2, Sum, Worst, Closest);
+        }
         for (const double* Share : Shares) {
             if ((Share[0] == 0 || Error.Aim <= 0) && (Share[1] == 0 || Error.Power <= 0)) continue;
             Fly(T.Result, Share[0], Share[1], 1, Sum, Worst, Closest);
@@ -390,6 +398,12 @@ struct FRater {
         T.Result.WorstMiss = Worst;
         T.Result.Closest = Closest;
         T.Cost += T.Result.ExpectedMiss - T.Result.Miss;
+        if (Judge) {
+            T.Result.bJudged = true;
+            T.Result.Value = Judge->Rate(Judge->User, T.Result);
+            T.Tie = T.Cost;
+            T.Cost = -T.Result.Value;
+        }
     }
 };
 
@@ -408,7 +422,7 @@ FTry* RateBest(FTries& Tries, const FRater& Rater, double AimApart, double Power
     FTry* Best = nullptr;
     for (FTry* T : Picked) {
         Rater.Rate(*T);
-        if (!Best || T->Cost < Best->Cost) Best = T;
+        if (!Best || T->Beats(*Best)) Best = T;
     }
     return Best;
 }
@@ -421,11 +435,12 @@ void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FP
     else FlyContact(Grid, World, Weapon, From, Aim, Power, Facing, At, Out);
 }
 
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, FResult* Out) {
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out) {
     const double AimFrom = 0.2, AimTo = 0.98, Coarse = 0.02, Fine = 0.005, PowerStep = 0.075, PowerFine = 0.015;
-    const bool bRate = Error && (Error->Aim > 0 || Error->Power > 0 || Error->Fuse > 0);
+    if (Judge && !Judge->Rate) Judge = nullptr;
+    const bool bRate = Judge || (Error && (Error->Aim > 0 || Error->Power > 0 || Error->Fuse > 0));
     const FError None;
-    const FRater Rater = {Grid, World, Weapon, From, Target, Error ? *Error : None};
+    const FRater Rater = {Grid, World, Weapon, From, Target, Error ? *Error : None, Judge};
     int Facing = Target.X >= From.X ? 1 : -1;
     FTries Tries;
     if (!Weapon.bBounces) {
@@ -434,11 +449,11 @@ bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::F
         for (double Aim = 0.3; Aim <= AimTo; Aim += Coarse)
             for (double Power = 0.1; Power <= 1.0; Power += PowerStep) TryBouncing(Grid, World, From, Target, Aim, Power, Facing, Tries);
     }
-    //With an error the cheapest tries are flown again off their aim and power, and the one that holds up best wins.
+    //With an error or a judge the cheapest tries are flown again, off their aim and power under an error, and the one that comes out best wins.
     const FTry* Found = bRate ? RateBest(Tries, Rater, Coarse * 1.5, Weapon.bBounces ? PowerStep * 1.5 : 2.0) : Tries.Best();
     if (!Found) return false;
+    const FTry First = *Found;
     FResult Best = Found->Result;
-    double BestCost = Found->Cost;
     //A finer look round the winner: a shell's aim, a thrown weapon's power.
     FTries Finer;
     if (!Weapon.bBounces) {
@@ -448,7 +463,7 @@ bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::F
             if (Power > 0.03 && Power <= 1.0) TryBouncing(Grid, World, From, Target, Best.Aim, Power, Facing, Finer);
     }
     Found = bRate ? RateBest(Finer, Rater, Fine * 0.5, PowerFine * 0.5) : Finer.Best();
-    if (Found && Found->Cost < BestCost) Best = Found->Result;
+    if (Found && Found->Beats(First)) Best = Found->Result;
     *Out = Best;
     return true;
 }

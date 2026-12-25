@@ -8,6 +8,7 @@ local hsm = require("hsm")
 local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
+local profiles = require("profiles")
 
 local M = {}
 
@@ -176,7 +177,8 @@ function M.on_turn(worm)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
-    turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel" }
+    turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel", profile = profiles.of(worm) }
+    say(string.format("turn %d: worm %d is %s", count, worm.id, turn.profile.name))
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")
 end
