@@ -14,7 +14,7 @@ $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.
 if (-not $vs) { throw "Visual Studio C++ tools not found" }
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
 
-$cl = "cl /nologo /DWKHUD_BUILD /LD /O2 /MT /EHsc /W4 /Fo`"$out\\`" /Fe`"$out\wkHud.dll`" `"$root\src\hud.cpp`" `"$root\src\fixed.cpp`" `"$root\src\font.cpp`" /link /NOLOGO /NOIMPLIB /NOEXP user32.lib gdi32.lib advapi32.lib"
+$cl = "cl /nologo /DWKHUD_BUILD /LD /O2 /MT /EHsc /W4 /Fo`"$out\\`" /Fe`"$out\wkHud.dll`" `"$root\src\hud.cpp`" `"$root\src\fixed.cpp`" `"$root\src\font.cpp`" `"$root\src\feed.cpp`" /link /NOLOGO /NOIMPLIB /NOEXP user32.lib gdi32.lib advapi32.lib"
 cmd /c "`"$vcvars`" x86 >nul && $cl"
 if ($LASTEXITCODE -ne 0) { throw "build failed" }
 Write-Host "Built $out\wkHud.dll"

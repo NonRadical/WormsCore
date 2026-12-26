@@ -37,6 +37,21 @@ void FontOrder(DWORD* const* Sorted, int Count, int WindowW, int WindowH);
 //Draw the frame's text on the current render target (inside a scene).
 void FontDraw(IDirect3DDevice9* Device);
 void FontRelease();
+//For other drawers of text: the states (false = no font), a filled box, a string centred in a box, and a string's width in a box of that height.
+bool FontBegin(IDirect3DDevice9* Device);
+void FontFill(IDirect3DDevice9* Device, float X, float Y, float W, float H, DWORD Color);
+void FontLine(IDirect3DDevice9* Device, const char* Text, float X, float Y, float W, float H, DWORD Color);
+float FontWidth(const char* Text, float BoxH);
+//The text and glyph colour of the text box a screen-bitmap command draws; false if it is not one.
+bool FontRead(const DWORD* Command, char* Text, BYTE* Color);
+
+//The announcement feed (feed.cpp).
+void FeedInstall();
+//Nonzero when the feed shows what this site draws; the number names the source.
+int FeedSource(int Site);
+void FeedNote(int Source, const char* Text, BYTE Color);
+bool FeedVisible();
+void FeedDraw(IDirect3DDevice9* Device, int WindowW, int WindowH);
 
 void FixedInstall();
 //A site with a fix mode other than FixNone is about to run its call (not skipped).

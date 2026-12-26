@@ -7,6 +7,7 @@ A WormKit module for Worms Armageddon 3.8.1 that puts a hook point (a "site") on
 - **Sites:** every site can be hidden or given a callback that sees, and may change, the registers and arguments of WA's draw call.
 - **Fixed-size HUD:** with wkZoom, chosen pieces are drawn at window scale over the zoomed picture, so zooming does not resize them.
 - **Own HUD font:** text in the fixed-size layer is drawn from a font atlas instead of WA's baked glyphs.
+- **Announcement feed:** WA's lines at the top middle are shown as a list at the top left. A new line slides in from the left at the top and pushes the older ones down; after 5 seconds a line slides out to the left and leaves the list. Needs the font and the fixed-size layer; `"hud": { "feed": 1 }` in `User\settings.json` turns it off. Sizes and timing are constants at the top of `src/feed.cpp`.
 
 ## How it works
 

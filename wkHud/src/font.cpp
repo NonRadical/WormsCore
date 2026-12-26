@@ -248,7 +248,7 @@ float TextWidth(const char* Text) {
     return Width;
 }
 
-int AddText(const FItem& Item, FVertex* Out, int Room, const PALETTEENTRY* Palette) {
+int AddText(const FItem& Item, FVertex* Out, int Room, DWORD Color) {
     float Cap = Item.bFramed ? Item.H * CapOfFramedBox : Item.H * CapOfBareText;
     float ScaleY = Cap / Font.Cap, ScaleX = ScaleY;
     float Width = TextWidth(Item.Text) * ScaleX;
@@ -261,8 +261,6 @@ int AddText(const FItem& Item, FVertex* Out, int Room, const PALETTEENTRY* Palet
     //Capitals are centred in the box; whole-pixel baseline and start keep the edges sharp.
     float Baseline = static_cast<float>(static_cast<int>(Item.Y + (Item.H + Cap) / 2 + 0.5f));
     float Pen = static_cast<float>(static_cast<int>(Item.X + (Item.W - Width) / 2 + 0.5f));
-    const PALETTEENTRY& P = Palette[Item.Color];
-    DWORD Color = 0xFF000000 | (P.peRed << 16) | (P.peGreen << 8) | P.peBlue;
     int Used = 0;
     for (const BYTE* C = reinterpret_cast<const BYTE*>(Item.Text); *C && Used < Room; ++C) {
         const FGlyph& G = Font.Glyphs[Font.Glyphs[*C].bPresent ? *C : '?'];
@@ -358,15 +356,50 @@ void FontOrder(DWORD* const* Sorted, int Count, int WindowW, int WindowH) {
     }
 }
 
-void FontDraw(IDirect3DDevice9* Device) {
-    if (!bLoaded || ItemCount == 0 || bAtlasFailed) return;
+bool FontRead(const DWORD* Command, char* Text, BYTE* Color) {
+    if (!bLoaded) return false;
+    ForgetOldMatch();
+    FBox* B = FindBox(reinterpret_cast<const BYTE*>(Command[4]));
+    if (!B || !CleanBox(*B, Text)) return false;
+    *Color = B->Color;
+    return true;
+}
+
+float FontWidth(const char* Text, float BoxH) {
+    return bLoaded ? TextWidth(Text) * BoxH * CapOfFramedBox / Font.Cap : 0;
+}
+
+void FontFill(IDirect3DDevice9* Device, float X, float Y, float W, float H, DWORD Color) {
+    const FVertex Quad[4] = {
+        {X - 0.5f, Y - 0.5f, 0, 1, Color, 0, 0}, {X + W - 0.5f, Y - 0.5f, 0, 1, Color, 0, 0},
+        {X - 0.5f, Y + H - 0.5f, 0, 1, Color, 0, 0}, {X + W - 0.5f, Y + H - 0.5f, 0, 1, Color, 0, 0},
+    };
+    //With no texture the stage's texture argument is opaque white, so the colour is drawn as it is.
+    Device->SetTexture(0, nullptr);
+    Device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, Quad, sizeof(FVertex));
+    Device->SetTexture(0, Atlas);
+}
+
+void FontLine(IDirect3DDevice9* Device, const char* Text, float X, float Y, float W, float H, DWORD Color) {
+    FItem Item = {};
+    Item.X = X;
+    Item.Y = Y;
+    Item.W = W;
+    Item.H = H;
+    Item.bFramed = true;
+    strcpy_s(Item.Text, Text);
+    int Glyphs = AddText(Item, Vertices, MaxGlyphs, Color);
+    if (Glyphs > 0) Device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, Glyphs * 2, Vertices, sizeof(FVertex));
+}
+
+bool FontBegin(IDirect3DDevice9* Device) {
+    if (!bLoaded || bAtlasFailed) return false;
     if (!Atlas && !CreateAtlas(Device)) {
         bAtlasFailed = true;
         if (Atlas) { Atlas->Release(); Atlas = nullptr; }
         Logf("font: could not create the atlas texture; text is missing from cleaned boxes");
-        return;
+        return false;
     }
-    const PALETTEENTRY* Palette = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta);
     Device->SetPixelShader(nullptr);
     Device->SetVertexShader(nullptr);
     Device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
@@ -394,6 +427,12 @@ void FontDraw(IDirect3DDevice9* Device) {
     Device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     Device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
     Device->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+    return true;
+}
+
+void FontDraw(IDirect3DDevice9* Device) {
+    if (ItemCount == 0 || !FontBegin(Device)) return;
+    const PALETTEENTRY* Palette = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta);
     for (int I = 0; I < ItemCount; ++I) {
         const FItem& Item = Items[I];
         if (Item.Order < 0) continue;
@@ -402,7 +441,8 @@ void FontDraw(IDirect3DDevice9* Device) {
         int PartCount = 1;
         for (int K = Item.Order + 1; K < CoverCount && PartCount > 0; ++K) PartCount = Cut(Parts, PartCount, 16, Covers[K].Rect);
         if (PartCount == 0) continue;
-        int Glyphs = AddText(Item, Vertices, MaxGlyphs, Palette);
+        const PALETTEENTRY& Ink = Palette[Item.Color];
+        int Glyphs = AddText(Item, Vertices, MaxGlyphs, 0xFF000000 | (Ink.peRed << 16) | (Ink.peGreen << 8) | Ink.peBlue);
         if (Glyphs == 0) continue;
         for (int P = 0; P < PartCount; ++P) {
             if (Parts[P].left < 0) Parts[P].left = 0;

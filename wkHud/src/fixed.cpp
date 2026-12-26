@@ -36,7 +36,7 @@ const int CmdScreenBitmapBytes = 0x28, CmdScreenSpriteBytes = 0x18;
 const BYTE KeyIndex = 0xFD; //Palette index standing for "nothing drawn here" in the HUD copy.
 const long LabelClearance = 20; //Pixels a label moves away from its entity per unit of zoom.
 
-struct FTag { BYTE Fix; long EntityX, EntityY; };
+struct FTag { BYTE Fix; long EntityX, EntityY; BYTE Feed; };
 FTag Tags[QueueMax] = {};
 bool bTagsUsed = false;
 int CallStart[512] = {};
@@ -116,6 +116,13 @@ bool TakeCommand(const DWORD* Command, const FTag& Tag, const long* View) {
     long ShiftY = static_cast<long>(Frame.LogicalH - Frame.WindowH) / 2 * 0x10000;
     if (Command[0] == CmdScreenBitmap || Command[0] == CmdScreenSprite) {
         if (Fix < FixTL || Fix > FixBR) return false;
+        //An announcement goes to the feed and WA's own box is not drawn.
+        char Text[0x100];
+        BYTE Color = 0;
+        if (Tag.Feed && Command[0] == CmdScreenBitmap && FontRead(Command, Text, &Color)) {
+            FeedNote(Tag.Feed, Text, Color);
+            return true;
+        }
         int Bytes = Command[0] == CmdScreenBitmap ? CmdScreenBitmapBytes : CmdScreenSpriteBytes;
         DWORD* Out = AddCommand(Bytes);
         if (!Out) return false;
@@ -283,6 +290,7 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
         Device->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
         Hr = Device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, Quad, sizeof(FVertex));
         FontDraw(Device);
+        FeedDraw(Device, HudW, HudH);
         Device->EndScene();
     }
     SavedState->Apply();
@@ -303,11 +311,11 @@ void __cdecl Overlay(EWkZoomEvent Event, IDirect3DDevice9* Device, IDirect3DSurf
 }
 
 //Remember where the command a site is about to queue will land.
-void TagNext(BYTE* Queue, int Fix, long EntityX, long EntityY) {
+void TagNext(BYTE* Queue, int Fix, long EntityX, long EntityY, int Feed = 0) {
     if (!Queue) return;
     int Count = Field<int>(Queue, QueueCountOffset);
     if (Count < 0 || Count >= QueueMax) return;
-    Tags[Count] = {static_cast<BYTE>(Fix), EntityX, EntityY};
+    Tags[Count] = {static_cast<BYTE>(Fix), EntityX, EntityY, static_cast<BYTE>(Feed)};
     bTagsUsed = true;
 }
 }
@@ -323,7 +331,7 @@ void FixedTag(int Index, FWkHudRegs* Regs, DWORD* Args) {
         BYTE* World = Entity ? Field<BYTE*>(Entity, EntityWorldOffset) : nullptr;
         if (World) TagNext(Field<BYTE*>(World, WorldQueueOffset), Site.Fix, Field<long>(Entity, EntityXOffset), Field<long>(Entity, EntityYOffset));
     } else if (Site.Kind == EWkHudKind::ScreenBitmap || Site.Kind == EWkHudKind::ScreenSprite || Site.Kind == EWkHudKind::Bitmap) {
-        TagNext(reinterpret_cast<BYTE*>(Regs->Ecx), Site.Fix, 0, 0);
+        TagNext(reinterpret_cast<BYTE*>(Regs->Ecx), Site.Fix, 0, 0, FeedSource(Index));
     }
 }
 
@@ -333,7 +341,7 @@ void FixedLeave(int Index) {
     int End = Queue ? Field<int>(Queue, QueueCountOffset) : 0;
     for (int I = CallStart[Index]; I < End && I < QueueMax; ++I)
         if (!Tags[I].Fix) {
-            Tags[I] = {static_cast<BYTE>(Sites[Index].Fix), 0, 0};
+            Tags[I] = {static_cast<BYTE>(Sites[Index].Fix), 0, 0, 0};
             bTagsUsed = true;
         }
     CallStart[Index] = -1;
@@ -375,7 +383,7 @@ void FixedBeforeWorld(FWkHudRegs* Regs, DWORD* Args) {
     }
     Field<int>(Queue, QueueCountOffset) = Kept;
     ForgetTags();
-    if (Field<int>(OwnQueue, QueueCountOffset) == 0) return;
+    if (Field<int>(OwnQueue, QueueCountOffset) == 0 && !FeedVisible()) return;
 
     int W = Frame.WindowW, H = Frame.WindowH;
     if (W * H > HudCapacity) {
@@ -427,4 +435,5 @@ void FixedInstall() {
     }
     Logf("fixed-size HUD ready (needs wkZoom.dll and the Direct3D 9 shader renderer)");
     FontInstall();
+    FeedInstall();
 }
