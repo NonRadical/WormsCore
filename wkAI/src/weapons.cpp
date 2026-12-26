@@ -123,6 +123,42 @@ int WeaponsUse(lua_State* L) {
     return PushAnswer(L, nullptr);
 }
 
+//The land cursor click, as WA's team entity takes it (handler 0x557310, message 0x32): team, worm, then x and y as two words.
+const DWORD TeamHandleMessage = 0x557310, MessageCursorClick = 0x32;
+const DWORD EntityParent = 0x4, TeamIndex = 0x38, TeamActive = 0x3C, TeamBusy = 0x44, TeamWorm = 0x48, TeamWeapon = 0x60;
+const int WeaponTeleport = 40;
+
+//ai.teleport(worm, pos): selects the teleport and clicks the land cursor at pos; the game moves the spot a little when the worm does not fit there.
+//True when the worm is on its way (it stands at the place about 120 frames later and the turn ends), or false and the reason ("blocked" = the game refused).
+int WeaponsTeleport(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    int X = 0, Y = 0;
+    if (!ToPosition(L, 2, &X, &Y)) return PushAnswer(L, "no_position");
+    const char* Why = CanUse(Worm, WeaponTeleport, true);
+    if (Why) return PushAnswer(L, Why);
+    if (!Game::Grounded(Worm)) return PushAnswer(L, "not_standing");
+    BYTE* Team = Field<BYTE*>(Worm, EntityParent);
+    if (!Team || IsBadReadPtr(Team, 0x430) || Field<int>(Team, TeamIndex) != Field<int>(Worm, Game::WormTeam) || Field<BYTE*>(Team, Game::EntityWorld) != Field<BYTE*>(Worm, Game::EntityWorld)
+        || Field<int>(Team, TeamWorm) != Field<int>(Worm, Game::WormIndex) || !Field<int>(Team, TeamActive) || Field<int>(Team, TeamBusy)) {
+        Logf("teleport: no team entity for the worm (parent %p)", Team);
+        return PushAnswer(L, "no_team");
+    }
+    Game::SelectWeapon(Worm, WeaponTeleport, Game::Ammo(Worm, WeaponTeleport));
+    Field<int>(Worm, Game::WormWeaponsEnabled) = 1;
+    //The team keeps its own copy of the selected weapon, which the click goes by; selecting on the worm does not set it.
+    Field<int>(Team, TeamWeapon) = WeaponTeleport;
+    int Data[5] = {Field<int>(Team, TeamIndex), Field<int>(Team, TeamWorm), (X & 0xFFFF) | (Y << 16), 1, 1}; //The last two are a strike's side and a count the worm wants within 1 to 18.
+    typedef void (__thiscall* FHandle)(BYTE*, BYTE*, DWORD, DWORD, BYTE*);
+    reinterpret_cast<FHandle>(At<BYTE>(TeamHandleMessage))(Team, Team, MessageCursorClick, sizeof(Data), reinterpret_cast<BYTE*>(Data));
+    //The click only places the target; the fire message sends the worm, which goes on its way some 20 frames later.
+    const int Before = Game::State(Worm), FromX = Game::X(Worm), FromY = Game::Y(Worm);
+    Game::Message(Worm, Game::MessageFire);
+    Game::Message(Worm, Game::MessageRelease);
+    const bool bGone = Game::State(Worm) != Before;
+    Logf("teleport from %d,%d to %d,%d: %s (state 0x%X)", FromX, FromY, X, Y, bGone ? "sent" : "refused", Game::State(Worm));
+    return PushAnswer(L, bGone ? nullptr : "blocked");
+}
+
 //ai.is_using(): true while a use holds the fire key down.
 int WeaponsIsUsing(lua_State* L) {
     lua_pushboolean(L, Releasing != nullptr);
@@ -176,6 +212,6 @@ void WeaponsReset() {
 }
 
 void OpenWeapons(lua_State* L) {
-    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"teleport", WeaponsTeleport}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
