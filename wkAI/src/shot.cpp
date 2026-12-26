@@ -427,6 +427,161 @@ FTry* RateBest(FTries& Tries, const FRater& Rater, double AimApart, double Power
     return Best;
 }
 
+//Homing weapons (missile type 1): a ballistic start, then the game's steering toward the marker each frame, then ballistic again.
+//Ported from the game's routines: the timer 0x50ABA0, the steering 0x509EB0 and the land avoidance 0x50A020.
+const int HomingStart = 14;        //Pixels along the aim from the worm to where it starts.
+const int HomingMaxFrames = 800;
+const int HomingTick = 20;         //What the arm and homing times lose a frame.
+const int HomingCap = 0x100000;    //The most either axis of its speed gets, 16 px a frame.
+const int DodgeSpeed = 0xC0000;    //Its speed while it turns away from land, 12 px a frame.
+const int LookStep = 10, LookCost = 20, LookMost = 300, TurnDivisor = 700;
+
+struct FHomingState {
+    int HX = 0, HY = 0; //The speed the steering keeps for itself, which gravity does not touch.
+    bool bSteering = false;
+    int Arm = 0, Time = 0;
+};
+
+int ClampSpeed(int V) { return V < -HomingCap ? -HomingCap : V > HomingCap ? HomingCap : V; }
+int Div16(int A, int B) { return B == 0 ? 0 : static_cast<int>((static_cast<long long>(A) << 16) / B); }
+int Mul16(int A, int B) { return static_cast<int>((static_cast<long long>(A) * B) >> 16); }
+
+//The land alone, as the avoidance looks at it: worms and oil drums are stamped into the cells but are not land.
+bool LandOnly(const FLand& Grid, int X, int Y) {
+    if (X < 0 || Y < 0 || X >= Grid.W || Y >= Grid.H) return false;
+    if ((Grid.Cells[static_cast<size_t>(Y) * Grid.W + X] & Nav::ECell::Solid) == 0) return false;
+    for (int I = 0; I < Grid.LooseCount; ++I)
+        if (X >= Grid.Loose[I].Left && X <= Grid.Loose[I].Right && Y >= Grid.Loose[I].Top && Y <= Grid.Loose[I].Bottom) return false;
+    for (int I = 0; I < Grid.NotLandCount; ++I)
+        if (X >= Grid.NotLand[I].Left && X <= Grid.NotLand[I].Right && Y >= Grid.NotLand[I].Top && Y <= Grid.NotLand[I].Bottom) return false;
+    return true;
+}
+
+//0x509EB0: adds 2 px a frame toward the marker, times a gain of 0.25 to 1 that grows as it gets near, and caps the speed with its direction kept.
+void Steer(const FHomingWorld& Game, FBody& B, FHomingState& S, int TX, int TY) {
+    if (!S.bSteering) {
+        S.HX = static_cast<int>(B.VX);
+        S.HY = static_cast<int>(B.VY);
+        S.bSteering = true;
+    }
+    int To[2] = {TX - static_cast<int>(B.X), TY - static_cast<int>(B.Y)};
+    const int Dist = Game.Length(To);
+    if (Dist < 0x10000) return;
+    const int Whole = Game.Width << 16, Quarter = Whole / 4, Left = Whole - Dist;
+    const int Gain = (Left < Quarter ? Quarter : Left > Whole ? Whole : Left) / Game.Width;
+    const int BX = S.HX + 2 * Mul16(To[0], Gain), CY = S.HY + 2 * Mul16(To[1], Gain);
+    int VX = ClampSpeed(BX), VY;
+    if (VX == BX) {
+        VY = ClampSpeed(CY);
+        if (VY != CY) VX = Div16(Mul16(VY, BX), CY);
+    } else {
+        VY = Div16(Mul16(VX, CY), BX);
+    }
+    S.HX = VX;
+    S.HY = VY;
+    B.VX = VX;
+    B.VY = VY;
+}
+
+//0x50A020: looks for land along its heading, up to half the way to the marker, and turns away from it, sharper the nearer the land.
+void Dodge(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, FBody& B, FHomingState& S, int TX, int TY) {
+    int To[2] = {TX - static_cast<int>(B.X), TY - static_cast<int>(B.Y)};
+    const int ToX = To[0], WasHX = S.HX;
+    const int Dist = Game.Length(To);
+    int Speed[2] = {S.HX, S.HY};
+    int Size = Game.Length(Speed);
+    int Heading = Game.Angle(Speed[0], -Speed[1]);
+    const int Px = Pixel(B.X), Py = Pixel(B.Y);
+    //Land close above (-1) or below (1) decides which way it turns.
+    int Side = 0;
+    for (int Off = 5; Off < 25 && Side == 0; Off += 5) {
+        if (LandOnly(Grid, Px, Py - Off)) Side = -1;
+        else if (LandOnly(Grid, Px, Py + Off)) Side = 1;
+    }
+    int Ahead = Dist >> 16;
+    if (Ahead > LookMost) Ahead = LookMost;
+    const int StepX = LookStep * static_cast<int>(TableSine(World.Sine, Heading, 0)), StepY = -LookStep * static_cast<int>(TableSine(World.Sine, Heading, 0x100));
+    int LookX = static_cast<int>(B.X), LookY = static_cast<int>(B.Y);
+    bool bLand = false;
+    do {
+        if (LandOnly(Grid, LookX >> 16, LookY >> 16)) {
+            bLand = true;
+            break;
+        }
+        LookX += StepX;
+        LookY += StepY;
+        Ahead -= LookCost;
+    } while (Ahead > 0);
+    if (bLand) {
+        bool bBack;
+        if (Side == 0) bBack = ToX > 0 && WasHX > 0;
+        else if (WasHX > 0) bBack = Side == 1;
+        else bBack = WasHX < 0 && Side == -1;
+        Heading += (bBack ? -(Ahead << 16) : (Ahead << 16)) / TurnDivisor;
+        Size = DodgeSpeed;
+    }
+    const int VX = ClampSpeed(Mul16(Size, static_cast<int>(TableSine(World.Sine, Heading, 0))));
+    const int VY = ClampSpeed(-Mul16(Size, static_cast<int>(TableSine(World.Sine, Heading, 0x100))));
+    S.HX = VX;
+    S.HY = VY;
+    B.VX = VX;
+    B.VY = VY;
+}
+
+//Flies a homing weapon until it goes off; false when it leaves the map or never lands.
+bool FlyHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Marker, double Aim, double Power, int Facing, FResult* Out,
+               std::vector<double>* Path = nullptr) {
+    if (!World.Sine || !Game.Length || !Game.Angle || Game.Width <= 0) return false;
+    const FLaunch L = Launch(World, Aim, Weapon.FixedPower > 0 ? Weapon.FixedPower : Power, Facing);
+    static const Nav::FBody Worm = Nav::DefaultBody();
+    const FSolid Solid(Grid, From, Worm);
+    FBody B;
+    B.X = (static_cast<FFixed>(From.X) << 16) + static_cast<FFixed>(World.FracX * 65536) + L.DX * HomingStart;
+    B.Y = (static_cast<FFixed>(From.Y) << 16) + static_cast<FFixed>(World.FracY * 65536) + L.DY * HomingStart;
+    B.VX = L.VX;
+    B.VY = L.VY;
+    FHomingState S;
+    S.Arm = Weapon.ArmMs;
+    S.Time = Weapon.HomeMs;
+    const int TX = Marker.X << 16, TY = Marker.Y << 16;
+    for (int Frame = 1; Frame <= HomingMaxFrames; ++Frame) {
+        B.VY += Game.Gravity;
+        FFixed Remaining = One;
+        const int Hit = Sweep(Solid, B, Remaining);
+        const double X = B.X / 65536.0, Y = B.Y / 65536.0;
+        if (Path) Path->insert(Path->end(), {X, Y});
+        if (Hit) {
+            Out->X = X;
+            Out->Y = Y;
+            Out->Frames = Frame;
+            Out->bHomed = S.bSteering || S.Time < Weapon.HomeMs;
+            Out->bTimedOut = S.Arm == 0 && S.Time == 0;
+            return true;
+        }
+        if (Lost(Grid, World, X, Y)) return false;
+        //The timer: the arm time runs out first, then each frame steers until the homing time is gone.
+        if (S.Arm > 0) {
+            S.Arm -= HomingTick;
+            if (S.Arm < 0) S.Arm = 0;
+        } else if (S.Time > 0) {
+            Steer(Game, B, S, TX, TY);
+            if (Weapon.bDodges) Dodge(Grid, World, Game, B, S, TX, TY);
+            S.Time -= HomingTick;
+            if (S.Time <= 0) {
+                S.Time = 0;
+                S.bSteering = false;
+            }
+        }
+    }
+    return false;
+}
+
+void TryHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Target, Nav::FPoint Marker, double Aim, double Power, int Facing,
+               FTries& Tries) {
+    FResult R;
+    if (FlyHoming(Grid, World, Game, Weapon, From, Marker, Aim, Power, Facing, &R)) Tries.Offer(R, Target, Aim, Weapon.FixedPower > 0 ? Weapon.FixedPower : Power, Facing);
+}
+
 }
 
 void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out) {
@@ -435,8 +590,49 @@ void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FP
     else FlyContact(Grid, World, Weapon, From, Aim, Power, Facing, At, Out);
 }
 
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out) {
+namespace {
+//An aim for a lob at the target with nothing known of the land: halfway between straight at it and straight up, plus Raise degrees.
+double GuessAim(Nav::FPoint From, Nav::FPoint Target, double Raise) {
+    const double Slope = std::atan2(From.Y - Target.Y, std::fabs(Target.X - From.X)) * 180 / Pi;
+    const double Aim = 0.5 + (45 + Slope / 2 + Raise) / 180;
+    return std::fmax(0.3, std::fmin(0.95, Aim));
+}
+
+//A rough solve's pick: what to expect of it is the flight as aimed.
+bool TakeRough(FTries& Tries, Nav::FPoint From, FResult* Out) {
+    FTry* Found = Tries.Best();
+    if (!Found) return false;
+    *Out = Found->Result;
+    Out->bRough = true;
+    Out->ExpectedMiss = Out->WorstMiss = Out->Miss;
+    Out->Closest = Distance(Out->X, Out->Y, From);
+    return true;
+}
+}
+
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out, ESolve Mode) {
     const double AimFrom = 0.2, AimTo = 0.98, Coarse = 0.02, Fine = 0.005, PowerStep = 0.075, PowerFine = 0.015;
+    if (Mode != ESolve::Full) {
+        const int Side = Target.X >= From.X ? 1 : -1;
+        FTries Rough;
+        if (Mode == ESolve::Guess) {
+            //One flight: the lob's aim, and the power that would carry it there in still air over open ground (full power when none would).
+            const double Aim = GuessAim(From, Target, 0);
+            FWorld Calm = World;
+            Calm.Wind = 0;
+            double Power = PowerThrough(Calm, Weapon, From, Target, Aim, Side);
+            if (Power < 0.03) Power = 1.0;
+            FResult R;
+            if (Weapon.bBounces) TryBouncing(Grid, World, From, Target, Aim, Power, Side, Rough);
+            else if (FlyContact(Grid, World, Weapon, From, Aim, Power, Side, &R)) Rough.Offer(R, Target, Aim, Power, Side);
+        } else if (!Weapon.bBounces) {
+            for (double Aim = AimFrom; Aim <= AimTo; Aim += Coarse * 4) TryContact(Grid, World, Weapon, From, Target, Aim, Side, Rough);
+        } else {
+            for (double Aim = 0.3; Aim <= AimTo; Aim += Coarse * 4)
+                for (double Power = 0.25; Power <= 1.0; Power += 0.25) TryBouncing(Grid, World, From, Target, Aim, Power, Side, Rough);
+        }
+        return TakeRough(Rough, From, Out);
+    }
     if (Judge && !Judge->Rate) Judge = nullptr;
     const bool bRate = Judge || (Error && (Error->Aim > 0 || Error->Power > 0 || Error->Fuse > 0));
     const FError None;
@@ -465,6 +661,67 @@ bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::F
     Found = bRate ? RateBest(Finer, Rater, Fine * 0.5, PowerFine * 0.5) : Finer.Best();
     if (Found && Found->Beats(First)) Best = Found->Result;
     *Out = Best;
+    return true;
+}
+
+void HomingPath(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Marker, double Aim, double Power, int Facing, std::vector<double>* Out) {
+    FResult R;
+    FlyHoming(Grid, World, Game, Weapon, From, Marker, Aim, Power, Facing, &R, Out);
+}
+
+bool SolveHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Target, Nav::FPoint Marker, const FJudge* Judge, FResult* Out, ESolve Mode) {
+    const double AimFrom = 0.05, AimTo = 1.0, Coarse = 0.025, Fine = 0.00625, PowerFrom = 0.2, PowerStep = 0.1;
+    const size_t Judged = 8;
+    const bool bCharged = Weapon.FixedPower <= 0;
+    if (Mode != ESolve::Full) {
+        //Toward the target only: one flight aimed a little over it, or a few aims and powers.
+        const int Side = Target.X >= From.X ? 1 : -1;
+        FTries Rough;
+        if (Mode == ESolve::Guess) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, GuessAim(From, Target, -25), 0.7, Side, Rough);
+        else
+            for (double Aim = AimFrom; Aim <= AimTo + 1e-9; Aim += Coarse * 4) {
+                if (!bCharged) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, Aim, 0, Side, Rough);
+                else
+                    for (double Power = 0.4; Power <= 1.0 + 1e-9; Power += 0.3) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, Aim, Power, Side, Rough);
+            }
+        return TakeRough(Rough, From, Out);
+    }
+    if (Judge && !Judge->Rate) Judge = nullptr;
+    //Both sides: a homing weapon is often best sent up and away from the land between.
+    FTries Tries;
+    for (int Facing = -1; Facing <= 1; Facing += 2)
+        for (double Aim = AimFrom; Aim <= AimTo + 1e-9; Aim += Coarse) {
+            if (!bCharged) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, Aim, 0, Facing, Tries);
+            else
+                for (double Power = PowerFrom; Power <= 1.0 + 1e-9; Power += PowerStep) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, Aim, Power, Facing, Tries);
+        }
+    FTry* Found = Tries.Best();
+    if (!Found) return false;
+    //A finer look at the aims round the winner.
+    const FResult First = Found->Result;
+    for (double Aim = First.Aim - Coarse + Fine; Aim < First.Aim + Coarse; Aim += Fine)
+        if (Aim > 0 && Aim <= 1) TryHoming(Grid, World, Game, Weapon, From, Target, Marker, Aim, First.Power, First.Facing, Tries);
+    //No flights off the aim are flown, so what to expect is the flight as aimed.
+    for (FTry& T : Tries.List) {
+        T.Result.ExpectedMiss = T.Result.WorstMiss = T.Result.Miss;
+        T.Result.Closest = Distance(T.Result.X, T.Result.Y, From);
+    }
+    if (Judge) {
+        //The cheapest few are rated and the highest value wins, the cheaper of equals.
+        std::vector<FTry*> Order;
+        for (FTry& T : Tries.List) Order.push_back(&T);
+        std::sort(Order.begin(), Order.end(), [](const FTry* A, const FTry* B) { return A->Cost < B->Cost; });
+        if (Order.size() > Judged) Order.resize(Judged);
+        FTry* Top = nullptr;
+        for (FTry* T : Order) {
+            T->Result.bJudged = true;
+            T->Result.Value = Judge->Rate(Judge->User, T->Result);
+            if (!Top || T->Result.Value > Top->Result.Value) Top = T;
+        }
+        *Out = Top->Result;
+        return true;
+    }
+    *Out = Tries.Best()->Result;
     return true;
 }
 

@@ -48,7 +48,7 @@ const int LayerWorms = 2, KindWorm = 0x12;
 const unsigned FreshCalls = 64; //Hook calls (one per worm a frame) after which the remembered turn worm is no longer trusted.
 
 //Raised when `nav` or `ai` changes in a way packs written for the old one cannot use.
-const unsigned ApiVersion = 4;
+const unsigned ApiVersion = 5;
 
 char LogPath[MAX_PATH] = "";
 bool bFaulted = false;     //The hook failed: it does nothing more until the next match.
@@ -453,4 +453,8 @@ BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID) {
 
 unsigned FrameNumber() {
     return HookCalls;
+}
+
+BYTE* GameWorld() {
+    return World();
 }

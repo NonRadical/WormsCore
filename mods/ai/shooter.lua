@@ -125,9 +125,13 @@ function M.action(config)
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
             local started = ai.clock_ms()
             -- A shell fired to dig is rated by its miss alone.
-            local shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = foreseen,
-                rate = not config.blast and mind.rate_shot({ from = from, target = target, allies = turn.allies or {}, hurts_within = config.hurts_within,
-                    keep_clear = config.keep_clear }) or nil })
+            local rate = not config.blast and mind.rate_shot({ from = from, target = target, allies = turn.allies or {}, hurts_within = config.hurts_within, keep_clear = config.keep_clear }) or nil
+            -- A homing weapon has a solver of its own; its marker goes on the enemy.
+            local shot
+            -- A worm that does not think hard takes a rough solve: a few flights, or a single guess.
+            local fast = mind.traits.solver
+            if config.homing then shot = ai.homing_shot(from, target, { weapon = config.weapon, rate = rate, fast = fast })
+            else shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = foreseen, rate = rate, fast = fast }) end
             M.solve_ms, M.solves = M.solve_ms + ai.clock_ms() - started, M.solves + 1
             local why = "no_flight"
             if shot then
@@ -291,6 +295,17 @@ function M.action(config)
                                 plan.fired_shot = plan.aim_error and ai.apply_aim_error(found.shot, plan.aim_error) or found.shot
                             end
                             local shot = plan.fired_shot
+                            -- A homing weapon is used in two steps, as a player does it: the marker is placed, and after a moment the weapon is fired.
+                            if config.homing and not plan.marked then
+                                local set, set_why = ai.target(t.worm, config.weapon, shot.marker)
+                                if not set then return failed(t, config.weapon .. " took no marker (" .. tostring(set_why) .. ")") end
+                                plan.marked, plan.mark_wait = true, pause.frames(pause.before_action)
+                                return
+                            end
+                            if config.homing and plan.mark_wait > 0 then
+                                plan.mark_wait = plan.mark_wait - 1
+                                return
+                            end
                             local ok, why = ai.use(t.worm, config.weapon, { aim = shot.aim, power = shot.power, facing = shot.facing, fuse = shot.fuse, charge = true })
                             if ok then
                                 t.ok = true
@@ -298,9 +313,13 @@ function M.action(config)
                                     watched = { weapon = config.weapon, planned = { x = shot.x, y = shot.y }, from = { x = at.x, y = at.y }, shot = shot, wind = wa.world.wind(), real = {} }
                                     -- The land as it is before the shot, for the record of one that goes wrong.
                                     if ai.repro_mark then ai.repro_mark() end
-                                    watched.path = ai.shot_path(plan.exact, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
+                                    if config.homing then
+                                        watched.path = ai.homing_path(plan.exact, { weapon = config.weapon, marker = shot.marker, aim = shot.aim, power = shot.power, facing = shot.facing })
+                                    else
+                                        watched.path = ai.shot_path(plan.exact, { weapon = config.weapon, aim = shot.aim, power = shot.power, facing = shot.facing, wind = wa.world.wind() })
+                                    end
                                     -- A shot fired off its aim is checked against the model's flight of what was fired, not against the plan.
-                                    local ends = plan.aim_error and (watched.path[shot.fuse and shot.fuse * 50 or #watched.path])
+                                    local ends = not config.homing and plan.aim_error and (watched.path[shot.fuse and shot.fuse * 50 or #watched.path])
                                     if ends then watched.planned = { x = math.floor(ends.x), y = math.floor(ends.y) } end
                                 end
                                 return "charge"

@@ -31,6 +31,8 @@ bool ToPosition(lua_State* L, int Index, int* X, int* Y);
 void OpenNav(lua_State* L);
 //Adds `shot` to the table on top of the stack (the `ai` table).
 void OpenShot(lua_State* L);
+//The match's world object (what an entity's +0x2C points at), null outside a match.
+BYTE* GameWorld();
 //Counts the frames of the match.
 unsigned FrameNumber();
 

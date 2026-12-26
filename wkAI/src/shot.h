@@ -23,6 +23,9 @@ struct FLand {
     //Crates and mines: a worm walks into them, so the map leaves them out, but a shot meets them.
     const Nav::FSolidBox* Loose = nullptr;
     int LooseCount = 0;
+    //Oil drums: stamped into the cells, yet not land to a homing weapon looking for land to avoid.
+    const Nav::FSolidBox* NotLand = nullptr;
+    int NotLandCount = 0;
     bool Solid(int X, int Y) const {
         if (X >= 0 && Y >= 0 && X < W && Y < H && (Cells[static_cast<size_t>(Y) * W + X] & Nav::ECell::Solid) != 0) return true;
         for (int I = 0; I < LooseCount; ++I)
@@ -55,6 +58,9 @@ struct FResult {
     double Closest = 0;        //The nearest to the shooter any of them goes off.
     bool bJudged = false;      //A judge rated it.
     double Value = 0;          //What the judge gave it.
+    bool bRough = false;       //It comes from a rough solve: a few flights, no finer pass, no rating.
+    bool bHomed = false;       //A homing weapon got as far as steering.
+    bool bTimedOut = false;    //A homing weapon stopped steering before it went off.
 };
 
 //Rates a try by where it means to go off, higher is better: with one the solver picks by this value and no longer by the miss.
@@ -65,10 +71,34 @@ struct FJudge {
 };
 
 //How far off a shot may be when it is fired: aim and power in their own 0 to 1 units, fuse in seconds.
+//How hard a solver looks: every pass, a few flights on a coarse grid, or one flight of a guess made without the land or the wind.
+enum class ESolve { Full, Fast, Guess };
+
 struct FError {
     double Aim = 0, Power = 0;
     int Fuse = 0;
 };
+
+//How a homing weapon flies: fields of its weapon record.
+struct FHoming {
+    int ArmMs = 500, HomeMs = 3500; //Time before it steers and time it steers for, counted down 20 a frame.
+    bool bDodges = false;           //It steers round land: the pigeon and the magic bullet.
+    double FixedPower = 0;          //The power it always leaves with; 0 for one the player charges.
+};
+
+//What a homing flight takes from the game: the map's width and the game's own length and angle routines, so the numbers are the game's.
+struct FHomingWorld {
+    int Width = 0;
+    int Gravity = 0x3D70;                      //16.16.
+    int (__stdcall* Length)(int* Vector) = nullptr; //The vector's length in 16.16; it leaves the vector one unit long.
+    int (*Angle)(int X, int Y) = nullptr;      //The angle of (x, y) on a 16-bit circle, 0 along +y.
+};
+
+//The model's flight of a homing weapon toward its marker, x, y pairs a frame.
+void HomingPath(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Marker, double Aim, double Power, int Facing, std::vector<double>* Out);
+
+//The aim (and power, for a charged weapon) that makes a homing weapon marked at Marker go off nearest Target; false when no try goes off on the map.
+bool SolveHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Target, Nav::FPoint Marker, const FJudge* Judge, FResult* Out, ESolve Mode = ESolve::Full);
 
 //Where the solver's model has a shot on each frame (x, y pairs), to compare with the real flight.
 void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out);
@@ -76,6 +106,6 @@ void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FP
 //The try that goes off nearest the target; false when no try goes off on the map.
 //With an error the best tries are flown again with aim and power off to each side, and the one with the lowest expected miss wins.
 //With a judge those tries are rated by it, and the one with the highest value wins.
-bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out);
+bool Solve(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, Nav::FPoint Target, const FError* Error, const FJudge* Judge, FResult* Out, ESolve Mode = ESolve::Full);
 
 }

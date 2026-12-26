@@ -175,6 +175,65 @@ local function check_rate(worm)
     end
 end
 
+-- The homing calls must agree with each other, and a homing weapon is not fired without a marker.
+local function check_homing(worm)
+    local target = worms.enemies(worm)[1]
+    if not target then return end
+    for _, weapon in ipairs({ "homing_missile", "homing_pigeon", "magic_bullet" }) do
+        local facts = ai.homing(weapon)
+        check(facts and facts.arm_frames > 0 and facts.homing_frames > facts.arm_frames, weapon .. ": no homing facts")
+        check(facts.charged == (weapon == "homing_missile") and facts.avoids_land == (weapon ~= "homing_missile"), weapon .. ": wrong homing facts")
+        local shot = ai.homing_shot(worm, target, { weapon = weapon })
+        if shot then
+            check(shot.marker and math.abs(shot.marker.x - target.x) <= 1 and shot.aim >= 0 and shot.aim <= 1 and shot.power > 0 and shot.power <= 1, weapon .. string.format(": homing shot out of range (marker %s, target %.1f, aim %.3f, power %.3f)", tostring(shot.marker and shot.marker.x), target.x, shot.aim, shot.power))
+            local seen
+            ai.homing_shot(worm, target, { weapon = weapon, rate = function(x, y, flight) seen = seen or flight.expected_miss ~= flight.miss; return -flight.miss end })
+            check(seen == false, weapon .. ": the rate function got an expected miss that is not the miss")
+            local path = ai.homing_path(worm, { weapon = weapon, marker = shot.marker, aim = shot.aim, power = shot.power, facing = shot.facing })
+            local last = path and path[#path]
+            check(last and #path >= shot.frames and math.abs(last.x - shot.x) <= 2 and math.abs(last.y - shot.y) <= 2, weapon .. ": homing path does not end where the shot does")
+            wa.log(string.format("SELFTEST homing %s: miss %.0f in %d frames, homed %s", weapon, shot.miss, shot.frames, tostring(shot.homed)))
+        else
+            wa.log("SELFTEST homing " .. weapon .. ": no shot")
+        end
+    end
+    local ok, why = ai.can_use(worm, "bazooka")
+    check(ok or why, "can_use gave nothing")
+end
+
+local function nearest_enemy(worm)
+    local best, best_d
+    for _, enemy in ipairs(worms.enemies(worm)) do
+        local d = math.abs(enemy.x - worm.x) + math.abs(enemy.y - worm.y)
+        if not best or d < best_d then best, best_d = enemy, d end
+    end
+    return best
+end
+
+-- The rough solves must give a usable shot, marked rough, in less time than the full one.
+local function check_fast(worm)
+    local target = nearest_enemy(worm)
+    if not target then return end
+    for _, weapon in ipairs({ "bazooka", "grenade", "homing_missile", "magic_bullet" }) do
+        local solve = (weapon == "bazooka" or weapon == "grenade") and ai.shot or ai.homing_shot
+        local line = "SELFTEST fast " .. weapon .. ":"
+        for _, mode in ipairs({ false, true, "guess" }) do
+            local asked = 0
+            local started = ai.clock_ms()
+            local shot = solve(worm, target, { weapon = weapon, wind = wa.world.wind(), fast = mode, rate = function(x, y, flight) asked = asked + 1; return -flight.miss end })
+            local took = ai.clock_ms() - started
+            if shot then
+                check((shot.rough == true) == (mode ~= false), weapon .. ": rough flag wrong for fast = " .. tostring(mode))
+                check(mode == false or asked == 0, weapon .. ": a rough solve asked the rate function")
+                check(mode == false or (shot.aim > 0 and shot.aim <= 1 and shot.power > 0 and shot.power <= 1 and shot.frames > 0), weapon .. ": rough shot out of range")
+                check(mode == false or solve ~= ai.shot or shot.expected_miss == shot.miss, weapon .. ": rough shot's expected miss is not its miss")
+            end
+            line = line .. string.format(" %s %s in %.1f ms;", mode == false and "full" or mode == true and "fast" or "guess", shot and string.format("miss %.0f", shot.miss) or "no shot", took)
+        end
+        wa.log(line)
+    end
+end
+
 function M.on_turn(worm)
     checked = false
 end
@@ -187,6 +246,8 @@ function M.on_frame(worm)
     check_obstacles(worm)
     check_aim_error()
     check_rate(worm)
+    check_homing(worm)
+    check_fast(worm)
 end
 
 return M

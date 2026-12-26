@@ -45,16 +45,18 @@ end
 
 profile("sharp", nil, { foresight = 1, friendly_fire = 1, drums = true })
 profile("average", { aim = 0.02, power = 0.05, fuse = 1 }, { foresight = 1, friendly_fire = 1, drums = false })
-profile("dim", { aim = 0.04, power = 0.1, fuse = 1 }, { foresight = 0, friendly_fire = 0, drums = false })
+-- solver: nil for the full solve, "fast" for a few flights on a coarse grid, "guess" for one flight of a guess that ignores land and wind.
+profile("dim", { aim = 0.04, power = 0.1, fuse = 1 }, { foresight = 0, friendly_fire = 0, drums = false, solver = "fast" })
 
 M.order = { "sharp", "average", "dim" }
 
 -- The profile of a worm: every worm is sharp unless the command line says otherwise.
--- "wkprofile=<name>" gives all worms that one; "wkai=brain-error" makes them average; "wkai=brain-mixed" hands the three out by the worm's place in its team.
+-- "wkprofile=<name>" gives all worms that one; "wkai=brain-error" makes them average, "wkai=brain-dim" dim; "wkai=brain-mixed" hands the three out by the worm's place in its team.
 function M.of(worm)
     local forced = ai.arg("wkprofile")
     if forced and M[forced] and M[forced].rate_shot then return M[forced] end
     if ai.arg("wkai") == "brain-error" then return M.average end
+    if ai.arg("wkai") == "brain-dim" then return M.dim end
     if ai.arg("wkai") == "brain-mixed" then return M[M.order[worm.id % 16 % 3 + 1]] end
     return M.sharp
 end

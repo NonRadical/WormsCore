@@ -28,6 +28,21 @@ bool bCharging = false; //The key is held until the game's own power bar gets to
 int Held = 0;
 const int MaxChargeFrames = 100; //A charge is let go after this many frames whatever the bar says.
 
+//The worm and weapon ai.target last placed a marker for; a homing weapon is not fired without one.
+BYTE* MarkedWorm = nullptr;
+int MarkedWeapon = 0;
+
+//Whether the weapon's record makes it a homing one, and the percent of full power it always leaves with (0 for one that is charged).
+bool IsHoming(int Weapon, int* FixedPercent) {
+    const DWORD WorldWeapons = 0x510, WeaponRecord = 0x1D0, RecordPower = 0x40, RecordType = 0xA4;
+    BYTE* World = GameWorld();
+    BYTE* Table = World ? Field<BYTE*>(World, WorldWeapons) : nullptr;
+    if (!Table || IsBadReadPtr(Table + Weapon * WeaponRecord, WeaponRecord)) return false;
+    BYTE* Record = Table + Weapon * WeaponRecord;
+    *FixedPercent = Field<int>(Record, RecordPower);
+    return Field<int>(Record, RecordType) == 1;
+}
+
 int ToWeapon(lua_State* L, int Index) {
     if (lua_type(L, Index) == LUA_TNUMBER) {
         int Id = static_cast<int>(lua_tointeger(L, Index));
@@ -104,6 +119,16 @@ int WeaponsUse(lua_State* L) {
     }
     const char* Why = CanUse(Worm, Weapon, bForce);
     if (Why) return PushAnswer(L, Why);
+    //A homing weapon wants its marker first, and the pigeon and the magic bullet leave at a power of their own.
+    int FixedPercent = 0;
+    if (IsHoming(Weapon, &FixedPercent)) {
+        if (MarkedWorm != Worm || MarkedWeapon != Weapon) return PushAnswer(L, "no_target");
+        if (FixedPercent > 0) {
+            Power = -1;
+            bCharge = false;
+        }
+        MarkedWorm = nullptr;
+    }
     if (Facing) Field<int>(Worm, Game::WormTurnSide) = Facing;
     Game::SelectWeapon(Worm, Weapon, Game::Ammo(Worm, Weapon));
     if (Aim >= 0) {
@@ -159,6 +184,29 @@ int WeaponsTeleport(lua_State* L) {
     return PushAnswer(L, bGone ? nullptr : "blocked");
 }
 
+//ai.target(worm, weapon, pos): selects a weapon that takes a place (the homing ones) and clicks the land cursor at pos; ai.use then fires at it.
+int WeaponsTarget(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    int Weapon = ToWeapon(L, 2), X = 0, Y = 0;
+    if (!ToPosition(L, 3, &X, &Y)) return PushAnswer(L, "no_position");
+    const char* Why = CanUse(Worm, Weapon, true);
+    if (Why) return PushAnswer(L, Why);
+    BYTE* Team = Field<BYTE*>(Worm, EntityParent);
+    if (!Team || IsBadReadPtr(Team, 0x430) || Field<int>(Team, TeamIndex) != Field<int>(Worm, Game::WormTeam) || Field<int>(Team, TeamWorm) != Field<int>(Worm, Game::WormIndex) || !Field<int>(Team, TeamActive)
+        || Field<int>(Team, TeamBusy))
+        return PushAnswer(L, "no_team");
+    Game::SelectWeapon(Worm, Weapon, Game::Ammo(Worm, Weapon));
+    Field<int>(Worm, Game::WormWeaponsEnabled) = 1;
+    Field<int>(Team, TeamWeapon) = Weapon;
+    int Data[5] = {Field<int>(Team, TeamIndex), Field<int>(Team, TeamWorm), (X & 0xFFFF) | (Y << 16), 1, 1};
+    typedef void (__thiscall* FHandle)(BYTE*, BYTE*, DWORD, DWORD, BYTE*);
+    reinterpret_cast<FHandle>(At<BYTE>(TeamHandleMessage))(Team, Team, MessageCursorClick, sizeof(Data), reinterpret_cast<BYTE*>(Data));
+    MarkedWorm = Worm;
+    MarkedWeapon = Weapon;
+    Logf("target for %s set at %d,%d: the worm has %d,%d", Names[Weapon], X, Y, Field<int>(Worm, 0x2E0) >> 16, Field<int>(Worm, 0x2E4) >> 16);
+    return PushAnswer(L, nullptr);
+}
+
 //ai.is_using(): true while a use holds the fire key down.
 int WeaponsIsUsing(lua_State* L) {
     lua_pushboolean(L, Releasing != nullptr);
@@ -205,6 +253,7 @@ void WeaponsFrame(BYTE* Worm) {
 }
 
 void WeaponsReset() {
+    MarkedWorm = nullptr;
     Releasing = nullptr;
     ReleaseIn = 0;
     ReleasePower = -1;
@@ -212,6 +261,6 @@ void WeaponsReset() {
 }
 
 void OpenWeapons(lua_State* L) {
-    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"teleport", WeaponsTeleport}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"teleport", WeaponsTeleport}, {"target", WeaponsTarget}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }

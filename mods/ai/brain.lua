@@ -14,14 +14,16 @@ local telemetry = require("telemetry")
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
+M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_magic_bullet"), require("action_homing_missile"), require("action_homing_pigeon"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
     require("action_teleport"), require("action_blast") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
 -- The last three are the ways through land for a worm with no shot and no walk: the torch across, the drill down, and the bazooka when neither will do.
 -- Crates come before anything that ends the turn: the walk to one leaves the rest of the turn to be planned again.
 -- The teleport is for a worm that cannot shoot, walk nearer or dig: a better place to stand, at the cost of the turn.
-M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08 }
+M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08 }
+-- The ways to move with no attack, kept in every weapon-only test mode so a worm with no use for the weapon does not sit still.
+M.reposition = { jetpack = 0.4, advance = 0.3, teleport = 0.1 }
 M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
@@ -37,15 +39,22 @@ local function say(text) wa.log("BRAIN " .. text) end
 function M.preference(worm, action)
     -- "wkai=brain-bomb" is the bombing run's test: no other attack is used, and a worm with no run to fly may still fly somewhere better.
     -- "wkai=brain-tunnel" is the blow torch's test: nothing else is used, and a worm without a torch is given one.
-    if ai.arg("wkai") == "brain-tunnel" then return action.name == "tunnel" and 1 or 0 end
+    if ai.arg("wkai") == "brain-tunnel" then return action.name == "tunnel" and 1 or M.reposition[action.name] or 0 end
     -- "wkai=allytest" puts a team mate by the worm and allows only the torch and the drill.
     if ai.arg("wkai") == "allytest" then return ({ tunnel = 0.2, drill = 0.19 })[action.name] or 0 end
     -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
     if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 })[action.name] or 0 end
     -- "wkai=brain-crates" puts crates in the worm's reach and uses nothing but the walk to them; "wkai=brain-teleport" hands out a teleport and uses nothing else.
-    if ai.arg("wkai") == "brain-crates" then return action.name == "crates" and 1 or 0 end
-    if ai.arg("wkai") == "brain-teleport" then return action.name == "teleport" and 1 or 0 end
-    if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end
+    if ai.arg("wkai") == "brain-crates" then return action.name == "crates" and 1 or M.reposition[action.name] or 0 end
+    if ai.arg("wkai") == "brain-teleport" then return action.name == "teleport" and 1 or M.reposition[action.name] or 0 end
+    -- "wkai=brain-homing" restocks the three homing weapons each turn and uses nothing else but the walk nearer; a different one comes first each turn.
+    -- "wkai=brain-bullet" is the same with the magic bullet alone.
+    if ai.arg("wkai") == "brain-bullet" then return action.name == "magic_bullet" and 0.9 or M.reposition[action.name] or 0 end
+    if ai.arg("wkai") == "brain-homing" or ai.arg("wkai") == "stack-homing" then
+        if action.name == M.homing_first then return 0.9 end
+        return ({ magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84 })[action.name] or M.reposition[action.name] or 0
+    end
+    if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1 })[action.name] or M.reposition[action.name] or 0 end
     return M.preferences[action.name] or 0
 end
 
@@ -194,6 +203,17 @@ function M.on_turn(worm)
     if ai.arg("wktest") and worm:ammo("parachute") == 0 then
         worm:ammo("parachute", { set = 1 })
         say(string.format("turn %d: no parachute in stock, one given", count))
+    end
+    if ai.arg("wkai") == "brain-homing" or ai.arg("wkai") == "stack-homing" then
+        -- All three are restocked each turn and they take turns at being tried first, so each is seen.
+        local names = { "magic_bullet", "homing_missile", "homing_pigeon" }
+        for _, name in ipairs(names) do worm:ammo(name, { set = 1 }) end
+        M.homing_first = names[(count - 1) % #names + 1]
+    end
+    if ai.arg("wkai") == "brain-bullet" then
+        worm:ammo("magic_bullet", { set = 1 })
+        worm:ammo("homing_missile", { set = 0 })
+        worm:ammo("homing_pigeon", { set = 0 })
     end
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")

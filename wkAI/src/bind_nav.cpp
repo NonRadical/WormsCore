@@ -973,6 +973,18 @@ int PlanGround(int X, int Y, int ToX, int ToY, unsigned Drops, FMovePlan* Plan, 
 
 const int WormHalfW = 5, WormHalfH = 8; //A worm's box for shots, about its collision mask.
 
+//The option fast of a solver call: true for the few-flights solve, "guess" for the one-flight guess.
+Shot::ESolve SolveMode(lua_State* L, int Options) {
+    Shot::ESolve Mode = Shot::ESolve::Full;
+    if (lua_istable(L, Options)) {
+        const int Type = lua_getfield(L, Options, "fast");
+        if (Type == LUA_TSTRING && strcmp(lua_tostring(L, -1), "guess") == 0) Mode = Shot::ESolve::Guess;
+        else if (lua_toboolean(L, -1)) Mode = Shot::ESolve::Fast;
+        lua_pop(L, 1);
+    }
+    return Mode;
+}
+
 //Shot::FLand for a snapshot's map, with the memo of what touches its land.
 //The boxes of what wa.<Table>.all() lists (crates, mines, worms): the mask's box when the entity can be read, else a box of the given half size.
 //The worm with the turn is left out: it is the one shooting.
@@ -1010,7 +1022,7 @@ void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector
 
 Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
     static std::vector<uint8_t> Memo;
-    static std::vector<Nav::FSolidBox> Loose;
+    static std::vector<Nav::FSolidBox> Loose, NotLand;
     static FSnapshot* MemoOf = nullptr;
     static unsigned LooseFrame = ~0u;
     const Nav::FMap& Map = *Snapshot->Map;
@@ -1028,6 +1040,8 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
         AddLoose(L, "mines", 4, 3, Loose);
         //Worms too: one whose mask overlaps the shooter's is not stamped into the land, and a shell fired through it went off on it.
         AddLoose(L, "worms", WormHalfW, WormHalfH, Loose);
+        NotLand.clear();
+        AddLoose(L, "oil", 10, 15, NotLand);
     }
     Shot::FLand Land;
     Land.Cells = Map.Cells.data() + Map.Index(0, 0);
@@ -1036,6 +1050,8 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
     Land.Memo = Memo.data();
     Land.Loose = Loose.data();
     Land.LooseCount = static_cast<int>(Loose.size());
+    Land.NotLand = NotLand.data();
+    Land.NotLandCount = static_cast<int>(NotLand.size());
     return Land;
 }
 
@@ -1117,7 +1133,7 @@ int AiShot(lua_State* L) {
     lua_createtable(L, 0, 10);
     Shot::FLand Land = LandOf(L, Snapshot);
     Shot::FResult Result;
-    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Error, &Judge, &Result)) {
+    if (!Shot::Solve(Land, World, Weapon, {X0, Y0}, {X1, Y1}, &Error, &Judge, &Result, SolveMode(L, 3))) {
         lua_pushnil(L);
         return 1;
     }
@@ -1138,7 +1154,11 @@ int AiShot(lua_State* L) {
         SetInt(L, "fuse", Result.Fuse);
         SetInt(L, "bounces", Result.Bounces);
     }
-    if (Result.bRated) {
+    if (Result.bRough) {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "rough");
+    }
+    if (Result.bRated || Result.bRough) {
         lua_pushnumber(L, Result.ExpectedMiss);
         lua_setfield(L, -2, "expected_miss");
         lua_pushnumber(L, Result.WorstMiss);
@@ -1318,8 +1338,176 @@ int AiApplyAimError(lua_State* L) {
     return 1;
 }
 
+//The homing weapons, by the names ai.use knows them by, and their slots in the weapon table.
+const char* const HomingNames[] = {"homing_missile", "homing_pigeon", "magic_bullet", nullptr};
+const int HomingIds[] = {2, 4, 61};
+//The weapon table (71 records of 0x1D0 bytes) and the fields of a record that say how a homing weapon flies.
+const DWORD WorldWeapons = 0x510, WeaponRecord = 0x1D0, RecordPower = 0x40, RecordType = 0xA4, RecordHomingKind = 0xC4, RecordArm = 0xC8, RecordHomingTime = 0xCC;
+const DWORD WorldWidth = 0x77C0, WorldLength = 0x5C4, AngleRoutine = 0x575730;
+
+//The game's angle routine (0x575730) takes x in esi and y in edi.
+int GameAngle(int X, int Y) {
+    const DWORD Routine = AngleRoutine + Delta;
+    int Result = 0;
+    __asm {
+        push esi
+        push edi
+        mov esi, X
+        mov edi, Y
+        call Routine
+        mov Result, eax
+        pop edi
+        pop esi
+    }
+    return Result;
+}
+
+//How the weapon in a slot homes, read from its record; false when it is not a homing weapon.
+bool ReadHoming(int Id, Shot::FHoming* Out) {
+    BYTE* World = GameWorld();
+    BYTE* Table = World ? Field<BYTE*>(World, WorldWeapons) : nullptr;
+    if (!Table || IsBadReadPtr(Table + Id * WeaponRecord, WeaponRecord)) return false;
+    BYTE* Record = Table + Id * WeaponRecord;
+    if (Field<int>(Record, RecordType) != 1) return false;
+    Out->ArmMs = Field<int>(Record, RecordArm);
+    Out->HomeMs = Field<int>(Record, RecordHomingTime);
+    Out->bDodges = Field<int>(Record, RecordHomingKind) == 2;
+    Out->FixedPower = Field<int>(Record, RecordPower) / 100.0;
+    return true;
+}
+
+Shot::FHoming CheckHoming(lua_State* L, int Index) {
+    Shot::FHoming Weapon;
+    if (!ReadHoming(HomingIds[luaL_checkoption(L, Index, nullptr, HomingNames)], &Weapon)) luaL_error(L, "the weapon's record says it is not a homing weapon");
+    return Weapon;
+}
+
+Shot::FHomingWorld HomingWorld(const Nav::FMap& Map) {
+    Shot::FHomingWorld Game;
+    BYTE* World = GameWorld();
+    if (!World) return Game;
+    Game.Width = Field<int>(World, WorldWidth);
+    Game.Gravity = Map.Rules.Gravity;
+    Game.Length = Field<int (__stdcall*)(int*)>(World, WorldLength);
+    Game.Angle = GameAngle;
+    return Game;
+}
+
+//ai.homing(weapon): {arm_frames, homing_frames, avoids_land, charged, power} for "homing_missile", "homing_pigeon" or "magic_bullet".
+int AiHoming(lua_State* L) {
+    const Shot::FHoming Weapon = CheckHoming(L, 1);
+    lua_createtable(L, 0, 5);
+    SetInt(L, "arm_frames", (Weapon.ArmMs + 19) / 20);
+    SetInt(L, "homing_frames", (Weapon.HomeMs + 19) / 20);
+    lua_pushboolean(L, Weapon.bDodges);
+    lua_setfield(L, -2, "avoids_land");
+    lua_pushboolean(L, Weapon.FixedPower <= 0);
+    lua_setfield(L, -2, "charged");
+    lua_pushnumber(L, Weapon.FixedPower);
+    lua_setfield(L, -2, "power");
+    return 1;
+}
+
+//ai.homing_shot(from, target, {weapon=, marker=, rate=}): the aim (and power, for the homing missile) that makes the weapon go off nearest the target, or nil.
+//The marker is where the land cursor is clicked, the target itself when left out; rate is ai.shot's.
+int AiHomingShot(lua_State* L) {
+    int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
+    luaL_argcheck(L, ToPosition(L, 1, &X0, &Y0), 1, "a worm or a position {x=, y=} is expected");
+    luaL_argcheck(L, ToPosition(L, 2, &X1, &Y1), 2, "a worm or a position {x=, y=} is expected");
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_settop(L, 3);
+    lua_getfield(L, 3, "weapon");
+    const Shot::FHoming Weapon = CheckHoming(L, -1);
+    int MX = X1, MY = Y1;
+    lua_getfield(L, 3, "marker");
+    if (!lua_isnil(L, -1)) luaL_argcheck(L, ToPosition(L, -1, &MX, &MY), 3, "marker must be a worm or a position {x=, y=}");
+    lua_settop(L, 3);
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const Nav::FMap& Map = *Snapshot->Map;
+    Shot::FWorld World;
+    World.WaterY = Map.Rules.WaterY;
+    Fraction(L, 1, &World);
+    FLuaJudge Lua = {L, 4, 5};
+    Shot::FJudge Judge;
+    if (lua_getfield(L, 3, "rate") == LUA_TFUNCTION) {
+        Judge.Rate = RateInLua;
+        Judge.User = &Lua;
+    }
+    lua_createtable(L, 0, 10);
+    Shot::FResult Result;
+    if (!Shot::SolveHoming(LandOf(L, Snapshot), World, HomingWorld(Map), Weapon, {X0, Y0}, {X1, Y1}, {MX, MY}, &Judge, &Result, SolveMode(L, 3))) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 11);
+    lua_pushnumber(L, Result.Aim);
+    lua_setfield(L, -2, "aim");
+    lua_pushnumber(L, Result.Power);
+    lua_setfield(L, -2, "power");
+    lua_pushnumber(L, Result.Miss);
+    lua_setfield(L, -2, "miss");
+    SetInt(L, "facing", Result.Facing);
+    SetInt(L, "frames", Result.Frames);
+    SetInt(L, "x", static_cast<int>(Result.X));
+    SetInt(L, "y", static_cast<int>(Result.Y));
+    if (Result.bRough) {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "rough");
+    }
+    lua_pushboolean(L, Result.bHomed);
+    lua_setfield(L, -2, "homed");
+    lua_pushboolean(L, Result.bTimedOut);
+    lua_setfield(L, -2, "timed_out");
+    lua_createtable(L, 0, 2);
+    SetInt(L, "x", MX);
+    SetInt(L, "y", MY);
+    lua_setfield(L, -2, "marker");
+    if (Result.bJudged) {
+        lua_pushnumber(L, Result.Value);
+        lua_setfield(L, -2, "value");
+    }
+    return 1;
+}
+
+//ai.homing_path(from, {weapon=, marker=, aim=, power=, facing=}): the model's flight, a list of {x=, y=} per frame, for checking it against the game.
+int AiHomingPath(lua_State* L) {
+    int X = 0, Y = 0, MX = 0, MY = 0;
+    luaL_argcheck(L, ToPosition(L, 1, &X, &Y), 1, "a worm or a position {x=, y=} is expected");
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_settop(L, 2);
+    lua_getfield(L, 2, "weapon");
+    const Shot::FHoming Weapon = CheckHoming(L, -1);
+    lua_getfield(L, 2, "marker");
+    luaL_argcheck(L, ToPosition(L, -1, &MX, &MY), 2, "marker must be a worm or a position {x=, y=}");
+    lua_getfield(L, 2, "aim");
+    lua_getfield(L, 2, "power");
+    lua_getfield(L, 2, "facing");
+    const double Aim = luaL_checknumber(L, -3), Power = luaL_optnumber(L, -2, 0);
+    const int Facing = luaL_checknumber(L, -1) < 0 ? -1 : 1;
+    lua_settop(L, 2);
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const Nav::FMap& Map = *Snapshot->Map;
+    Shot::FWorld World;
+    World.WaterY = Map.Rules.WaterY;
+    Fraction(L, 1, &World);
+    std::vector<double> Points;
+    Shot::HomingPath(LandOf(L, Snapshot), World, HomingWorld(Map), Weapon, {X, Y}, {MX, MY}, Aim, Power, Facing, &Points);
+    lua_createtable(L, static_cast<int>(Points.size() / 2), 0);
+    for (size_t I = 0; I + 1 < Points.size(); I += 2) {
+        lua_createtable(L, 0, 2);
+        lua_pushnumber(L, Points[I]);
+        lua_setfield(L, -2, "x");
+        lua_pushnumber(L, Points[I + 1]);
+        lua_setfield(L, -2, "y");
+        lua_rawseti(L, -2, static_cast<lua_Integer>(I / 2 + 1));
+    }
+    return 1;
+}
+
 void OpenShot(lua_State* L) {
-    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
 
