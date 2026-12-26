@@ -20,6 +20,7 @@ param(
     [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
     [switch]$Keep,                          # flight: leave the game running afterwards
     [string]$Map = "",                      # a map file in User\SavedLevels to play on (picture maps), empty for the quick game's own
+    [string]$Teams = "",                    # folder teams the match's teams become, in order: "British,Zeds" (names without spaces)
     [switch]$Jumps,                         # ai: record every jump a move makes, not only the ones that go wrong
     [string]$GameDir = (& "$PSScriptRoot\..\tools\gamedir.ps1")
 )
@@ -43,6 +44,7 @@ if ($Map) {
     $arguments += "wkmap=$Map"
 }
 if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
+if ($Teams) { $arguments += "wkteams=$Teams" }
 # wkNav's overlay mode is "nav": { "debug": n } in User\settings.json.
 $settingsFile = Join-Path $GameDir "User\settings.json"
 $before = $null

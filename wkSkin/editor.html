@@ -70,8 +70,17 @@
       <h2>View</h2>
       <div class="row"><button id="play" title="Space">Play</button><input type="range" id="fps" min="2" max="50" value="20"><span id="fpsLabel">20 fps</span></div>
       <div class="row"><label><input type="checkbox" id="showHat" checked> hat</label><label><input type="checkbox" id="showHead"> head</label><label><input type="checkbox" id="showMarks" checked> marks</label></div>
+      <h2>Held pixels</h2>
+      <div class="row"><button id="heldMode" title="H">Edit held pixels</button><button id="heldOk" title="G">Frame is right</button><button id="heldClear">Clear frame</button></div>
+      <div class="row"><button id="heldCircle" title="T">Circle a problem</button><button id="heldAsk">Ask codex again</button></div>
+      <div id="heldNotes"></div>
+      <div class="row"><input type="text" id="heldSheetNote" placeholder="Note about the whole sheet, for codex" style="width:100%"></div>
+      <div id="heldStatus" class="dim"></div>
       <h2>Mouse</h2>
       <table>
+        <tr><td>Held mode: left drag</td><td>pixels are held</td></tr>
+        <tr><td>Held mode: right drag</td><td>pixels are not held</td></tr>
+        <tr><td>Circle a problem: drag</td><td>ring with a note for codex</td></tr>
         <tr><td>Drag inside the circle</td><td>move the head</td></tr>
         <tr><td>Drag the cyan dot</td><td>turn the head ("up")</td></tr>
         <tr><td>Drag the red square</td><td>move the clip line</td></tr>
@@ -85,6 +94,8 @@
         <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>nudge half a pixel</td></tr>
         <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>turn 3 degrees (Shift: 1)</td></tr>
         <tr><td><kbd>M</kbd> <kbd>N</kbd></td><td>reviewed, next to do</td></tr>
+        <tr><td><kbd>H</kbd> <kbd>G</kbd></td><td>held mode, frame is right</td></tr>
+        <tr><td><kbd>T</kbd></td><td>circle a problem (held mode)</td></tr>
       </table>
       <h2>Colours</h2>
       <div><span style="color:#ffe94a">yellow</span> eyes, <span style="color:#ff8a2a">orange</span> body shape, <span style="color:#ff5050">red</span> filled in, <span style="color:#c88cff">purple</span> vision model, <span style="color:#5fe08a">green</span> set by hand, dashed white = the frame before</div>
@@ -98,7 +109,9 @@ const $ = id => document.getElementById(id);
 const view = $("view"), g = view.getContext("2d");
 const EYES = 2, FILLED = 8, NO_HEAD = 64, MODEL = 128;
 let data, sheets = [], fixes = {}, current = null, frame = 0, anchor = 0, image = null, scale = 10;
-let drag = null, clipboard = null, playing = null, undoStack = [], saveTimer = null, visible = [];
+// Held mode: heldFix is { sheet: { note, frames: { "3": { on: [[x, y]], off: [[x, y]], ok, notes: [{ x, y, r, text }] } } } } over the model's answer (heldModel).
+let heldFix = {}, heldMode = false, circleMode = false, heldModel = null, spritePixels = null, heldCanvas = null, heldData = null, heldSaveTimer = null, asking = {};
+let held = null, drag = null, clipboard = null, playing = null, undoStack = [], saveTimer = null, visible = [];
 
 // A sheet's corrections: { reviewed, frames: { "3": { x, y, tilt, clip: [angle, distance], hidden } } }.
 function entry(sheet, make) {
@@ -127,7 +140,7 @@ function selection() {
   return out;
 }
 function remember() {
-  undoStack.push({ name: current.name, state: JSON.stringify(fixes[current.name] || null) });
+  undoStack.push({ name: current.name, state: JSON.stringify(fixes[current.name] || null), held: JSON.stringify(heldFix[current.name] || null) });
   if (undoStack.length > 200) undoStack.shift();
 }
 function change(i, patch) {
@@ -188,14 +201,165 @@ function open(sheet, keepFrame) {
   current = sheet;
   if (!keepFrame) frame = anchor = 0;
   scale = Math.floor(view.width / Math.max(sheet.w, sheet.h));
+  spritePixels = heldModel = heldCanvas = null;
   image = new Image();
-  image.onload = () => { buildStrip(); drawAll(); };
+  image.onload = () => { spritePixels = pixels(image); rebuildHeld(); buildStrip(); drawAll(); };
   image.src = "/sheet/" + sheet.name + ".png";
+  // What the worm holds, drawn back over the test hat as the game does.
+  loadHeld();
   for (const div of $("list").children) div.classList.toggle("current", div.dataset.name === sheet.name);
   const div = [...$("list").children].find(d => d.dataset.name === sheet.name);
   if (div) div.scrollIntoView({ block: "nearest" });
   location.hash = sheet.name;
 }
+function loadHeld() {
+  const sheet = current, picture = held = new Image();
+  picture.onload = () => { if (held !== picture) return; heldModel = pixels(picture); rebuildHeld(); drawAll(); };
+  picture.src = "/held/" + sheet.name + ".png?" + Date.now();
+}
+function pixels(picture) {
+  const c = document.createElement("canvas");
+  c.width = picture.naturalWidth; c.height = picture.naturalHeight;
+  const x = c.getContext("2d");
+  x.drawImage(picture, 0, 0);
+  return x.getImageData(0, 0, c.width, c.height);
+}
+function heldEntry(i, make) {
+  let s = heldFix[current.name];
+  if (!s) { if (!make) return null; s = heldFix[current.name] = { frames: {} }; }
+  if (!s.frames[i] && make) s.frames[i] = {};
+  return s.frames[i] || null;
+}
+// The held pixels of every frame (or one), as a picture: the model's answer with the hand-set pixels over it.
+function rebuildHeld(only) {
+  if (!spritePixels) return;
+  const s = current, W = spritePixels.width, from = spritePixels.data;
+  if (!heldCanvas) {
+    heldCanvas = document.createElement("canvas");
+    heldCanvas.width = W; heldCanvas.height = s.h;
+    heldData = new ImageData(W, s.h);
+  }
+  const to = heldData.data, first = only === undefined ? 0 : only, last = only === undefined ? s.count - 1 : only;
+  for (let i = first; i <= last; i++) {
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const at = (y * W + i * s.w + x) * 4;
+      to[at] = from[at]; to[at + 1] = from[at + 1]; to[at + 2] = from[at + 2];
+      to[at + 3] = from[at + 3] && heldModel && heldModel.data[at + 3] ? 255 : 0;
+    }
+    const f = heldEntry(i);
+    if (!f) continue;
+    for (const [x, y] of f.on || []) { const at = (y * W + i * s.w + x) * 4; if (from[at + 3]) to[at + 3] = 255; }
+    for (const [x, y] of f.off || []) to[(y * W + i * s.w + x) * 4 + 3] = 0;
+  }
+  heldCanvas.getContext("2d").putImageData(heldData, 0, 0);
+}
+function heldChanged() {
+  const s = heldFix[current.name];
+  if (s) {
+    for (const [i, f] of Object.entries(s.frames)) {
+      for (const k of ["on", "off", "notes"]) if (f[k] && !f[k].length) delete f[k];
+      if (!Object.keys(f).length) delete s.frames[i];
+    }
+    if (!s.note) delete s.note;
+    if (!Object.keys(s.frames).length && !s.note) delete heldFix[current.name];
+  }
+  $("status").textContent = "saving...";
+  clearTimeout(heldSaveTimer);
+  heldSaveTimer = setTimeout(async () => {
+    try {
+      const answer = await fetch("/held-save", { method: "POST", body: JSON.stringify({ sheets: heldFix, version: data.held_version }) });
+      $("status").textContent = answer.ok ? "saved" : "NOT SAVED: " + await answer.text();
+    } catch (error) { $("status").textContent = "NOT SAVED: the editor script is not running"; }
+  }, 400);
+  drawAll();
+}
+function paintHeld(p, value) {
+  const s = current, x = Math.floor(p.x / scale), y = Math.floor(p.y / scale);
+  if (!spritePixels || x < 0 || y < 0 || x >= s.w || y >= s.h) return;
+  const at = (y * spritePixels.width + frame * s.w + x) * 4;
+  if (!spritePixels.data[at + 3]) return;
+  const f = heldEntry(frame, true), model = !!(heldModel && heldModel.data[at + 3]), other = q => q[0] !== x || q[1] !== y;
+  f.on = (f.on || []).filter(other);
+  f.off = (f.off || []).filter(other);
+  if (value !== model) (value ? f.on : f.off).push([x, y]);
+  rebuildHeld(frame);
+  heldChanged();
+}
+function toggleHeldMode() {
+  stop();
+  heldMode = !heldMode;
+  if (!heldMode) circleMode = false;
+  $("heldMode").classList.toggle("on", heldMode);
+  $("heldCircle").classList.toggle("on", circleMode);
+  view.style.cursor = heldMode ? "cell" : "crosshair";
+  drawAll();
+}
+// A ring round a problem with a note saying what is wrong there: sent to codex with the frame when it is asked again.
+function toggleCircleMode() {
+  if (!heldMode) toggleHeldMode();
+  circleMode = !circleMode;
+  $("heldCircle").classList.toggle("on", circleMode);
+  view.style.cursor = circleMode ? "crosshair" : "cell";
+}
+function endCircle(ring) {
+  const text = (prompt("What is wrong here? (sent to codex with this frame)") || "").trim();
+  if (!text) return drawAll();
+  remember();
+  const f = heldEntry(frame, true);
+  (f.notes = f.notes || []).push({ x: Math.round(ring.x * 2) / 2, y: Math.round(ring.y * 2) / 2, r: Math.max(2, Math.round(ring.r * 2) / 2), text });
+  heldChanged();
+}
+function removeNote(k) {
+  const f = heldEntry(frame);
+  if (!f || !f.notes) return;
+  remember();
+  f.notes.splice(k, 1);
+  heldChanged();
+}
+function drawRing(ctx, ring, zoom, label) {
+  ctx.strokeStyle = ctx.fillStyle = "#ff9a2a";
+  ctx.lineWidth = zoom > 4 ? 2 : 1;
+  ctx.beginPath(); ctx.arc(ring.x * zoom, ring.y * zoom, Math.max(1, ring.r * zoom), 0, Math.PI * 2); ctx.stroke();
+  if (label) { ctx.font = "bold 13px sans-serif"; ctx.fillText(label, (ring.x + ring.r * 0.72) * zoom + 3, (ring.y - ring.r * 0.72) * zoom - 3); }
+}
+function toggleHeldOk() {
+  remember();
+  const f = heldEntry(frame, true);
+  if (f.ok) delete f.ok; else f.ok = true;
+  heldChanged();
+}
+function clearHeld() {
+  remember();
+  const s = heldFix[current.name];
+  if (s) for (const i of selection()) delete s.frames[i];
+  rebuildHeld();
+  heldChanged();
+}
+async function askAgain() {
+  const name = current.name;
+  $("heldStatus").textContent = name + ": sending...";
+  const answer = await fetch("/held-ask", { method: "POST", body: JSON.stringify({ name }) });
+  if (!answer.ok) return $("heldStatus").textContent = await answer.text();
+  pollAsking();
+}
+// Runs all the time, so a request still going shows after the page is loaded again.
+async function pollAsking() {
+  let status;
+  try { status = await (await fetch("/held-status")).json(); } catch (error) { return; }
+  const going = v => v.text.startsWith("running"), lines = [];
+  for (const [n, v] of Object.entries(status)) {
+    const clock = Math.floor(v.seconds / 60) + ":" + String(v.seconds % 60).padStart(2, "0");
+    const part = /(\d+) of (\d+)/.exec(v.text);
+    lines.push(going(v) ? `<b>${n}</b>: ${v.text.slice(9)}, ${clock}` + (part ? `<br><progress value="${part[1]}" max="${part[2]}" style="width:100%"></progress>` : "")
+      : `${n}: ${v.text} (${clock})`);
+    // A sheet whose answer has just come in is shown with it at once.
+    if (asking[n] && !going(v) && current && current.name === n) loadHeld();
+    asking[n] = going(v);
+  }
+  if (lines.length) $("heldStatus").innerHTML = lines.join("<br>");
+  $("heldAsk").disabled = !!(current && asking[current.name]);
+}
+setInterval(pollAsking, 1000);
 function buildStrip() {
   const strip = $("strip");
   strip.textContent = "";
@@ -213,6 +377,25 @@ function paintFrame(ctx, i, zoom, marks, handles) {
   const s = current, r = row(s, i);
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  if (heldMode) {
+    // The worm dimmed, what it holds at full strength; pixels set by hand get a frame (green held, red not).
+    ctx.globalAlpha = 0.3;
+    ctx.drawImage(image, i * s.w, 0, s.w, s.h, 0, 0, s.w * zoom, s.h * zoom);
+    ctx.globalAlpha = 1;
+    if (heldCanvas) ctx.drawImage(heldCanvas, i * s.w, 0, s.w, s.h, 0, 0, s.w * zoom, s.h * zoom);
+    const f = heldEntry(i);
+    if (f && handles) {
+      ctx.lineWidth = 1;
+      for (const [key, colour] of [["on", "#5fe08a"], ["off", "#ff5050"]]) {
+        ctx.strokeStyle = colour;
+        for (const [x, y] of f[key] || []) ctx.strokeRect(x * zoom + 0.5, y * zoom + 0.5, zoom - 1, zoom - 1);
+      }
+    }
+    if (f && !handles) { ctx.fillStyle = f.notes ? "#ff9a2a" : f.ok && !f.on && !f.off ? "#5fe08a" : "#ffe94a"; ctx.fillRect(0, 0, 6, 6); }
+    if (f && handles) (f.notes || []).forEach((n, k) => drawRing(ctx, n, zoom, String.fromCharCode(65 + k)));
+    if (handles && drag && drag.kind === "circle") drawRing(ctx, drag, zoom, "");
+    return;
+  }
   ctx.drawImage(image, i * s.w, 0, s.w, s.h, 0, 0, s.w * zoom, s.h * zoom);
   const cx = r.x * zoom, cy = r.y * zoom, rad = r.radius * zoom, tilt = r.tilt * Math.PI / 180;
   ctx.save();
@@ -242,6 +425,7 @@ function paintFrame(ctx, i, zoom, marks, handles) {
     }
   }
   ctx.restore();
+  if (!r.hidden && heldCanvas) ctx.drawImage(heldCanvas, i * s.w, 0, s.w, s.h, 0, 0, s.w * zoom, s.h * zoom);
   if (!marks) return;
   if (handles && i > 0) {
     // Where the head was in the frame before, to judge the step between the two.
@@ -311,6 +495,21 @@ function drawAll() {
     `<br>centre ${r.x.toFixed(2)}, ${r.y.toFixed(2)}<br>tilt ${r.tilt.toFixed(1)}&deg;` +
     `<br>${r.clip ? `clip at ${r.clip[0].toFixed(1)}&deg;` : "no clip"}${r.hidden ? ", no head" : ""}` +
     `<br><span class="dim">${r.hand ? "set by hand" : r.flags & MODEL ? "from the vision model" : r.flags & EYES ? "found by the eyes" : r.flags & FILLED ? "filled in from neighbours" : "found by body shape"}</span>`;
+  const h = heldEntry(frame);
+  if (heldMode) $("values").innerHTML += `<br>held mode: ${h ? (h.on || []).length + (h.off || []).length : 0} pixels set by hand` + (h && h.ok ? ", marked right" : "");
+  $("heldOk").classList.toggle("on", !!(h && h.ok));
+  const notes = $("heldNotes");
+  notes.textContent = "";
+  ((h && h.notes) || []).forEach((n, k) => {
+    const line = document.createElement("div"), remove = document.createElement("button");
+    line.textContent = String.fromCharCode(65 + k) + ": " + n.text + " ";
+    line.style.color = "#ff9a2a";
+    remove.textContent = "remove";
+    remove.onclick = () => removeNote(k);
+    line.appendChild(remove);
+    notes.appendChild(line);
+  });
+  if (document.activeElement !== $("heldSheetNote")) $("heldSheetNote").value = (heldFix[current.name] || {}).note || "";
   $("reviewed").classList.toggle("on", !!e.reviewed);
   $("clip").classList.toggle("on", !!r.clip);
   $("hide").classList.toggle("on", r.hidden);
@@ -323,6 +522,17 @@ function mouse(event) {
 view.onmousedown = event => {
   if (!current) return;
   stop();
+  if (heldMode && circleMode) {
+    const p = mouse(event);
+    drag = { kind: "circle", x: p.x / scale, y: p.y / scale, r: 0 };
+    return event.preventDefault();
+  }
+  if (heldMode) {
+    remember();
+    drag = { kind: "paint", value: event.button !== 2 };
+    paintHeld(mouse(event), drag.value);
+    return event.preventDefault();
+  }
   const p = mouse(event), r = row(current, frame), near = (h, reach) => Math.hypot(p.x - h.x, p.y - h.y) <= reach;
   let kind = null;
   if (r.clip && near(clipHandles(r, scale).turn, 10)) kind = "clipTurn";
@@ -336,6 +546,8 @@ view.onmousedown = event => {
 };
 window.onmousemove = event => {
   if (!drag) return;
+  if (drag.kind === "paint") return paintHeld(mouse(event), drag.value);
+  if (drag.kind === "circle") { const q = mouse(event); drag.r = Math.hypot(q.x / scale - drag.x, q.y / scale - drag.y); return drawAll(); }
   const p = mouse(event), dx = (p.x - drag.start.x) / scale, dy = (p.y - drag.start.y) / scale, own = drag.own;
   if (drag.kind === "move") {
     for (const [i, r] of drag.rows) change(i, { x: r.x + Math.round(dx * 4) / 4, y: r.y + Math.round(dy * 4) / 4 });
@@ -358,7 +570,13 @@ window.onmousemove = event => {
   }
   changed();
 };
-window.onmouseup = () => { if (drag) { drag = null; buildList(); } };
+window.onmouseup = () => {
+  if (!drag) return;
+  const was = drag;
+  drag = null;
+  if (was.kind === "circle") return endCircle(was);
+  buildList();
+};
 
 function edit(make) {
   remember();
@@ -410,7 +628,11 @@ function undo() {
   if (!last) return;
   const state = JSON.parse(last.state);
   if (state) fixes[last.name] = state; else delete fixes[last.name];
+  const heldState = JSON.parse(last.held);
+  if (heldState) heldFix[last.name] = heldState; else delete heldFix[last.name];
   if (last.name !== current.name) open(sheets.find(s => s.name === last.name));
+  rebuildHeld();
+  heldChanged();
   changed();
   buildList();
 }
@@ -459,6 +681,15 @@ function play() {
 $("clip").onclick = toggleClip; $("hide").onclick = toggleHidden; $("reset").onclick = reset; $("interpolate").onclick = interpolate;
 $("copy").onclick = () => { clipboard = row(current, frame); }; $("paste").onclick = paste; $("from").onclick = copyFrom; $("undo").onclick = undo;
 $("all").onclick = () => { stop(); anchor = 0; frame = current.count - 1; drawAll(); };
+$("heldMode").onclick = toggleHeldMode; $("heldOk").onclick = toggleHeldOk; $("heldClear").onclick = clearHeld; $("heldAsk").onclick = askAgain; $("heldCircle").onclick = toggleCircleMode;
+$("heldSheetNote").onchange = () => {
+  remember();
+  const text = $("heldSheetNote").value.trim();
+  if (text) (heldFix[current.name] = heldFix[current.name] || { frames: {} }).note = text;
+  else if (heldFix[current.name]) delete heldFix[current.name].note;
+  heldChanged();
+};
+view.oncontextmenu = event => event.preventDefault();
 $("reviewed").onclick = toggleReviewed; $("next").onclick = nextToDo; $("play").onclick = play;
 $("fps").oninput = () => { $("fpsLabel").textContent = $("fps").value + " fps"; if (playing) { stop(); play(); } };
 for (const id of ["showHat", "showHead", "showMarks"]) $(id).onchange = drawAll;
@@ -475,6 +706,13 @@ window.onkeydown = event => {
   else if (key === "arrowright") step(1, event.shiftKey);
   else if (key === "arrowup") stepSheet(-1);
   else if (key === "arrowdown") stepSheet(1);
+  else if (key === "h") toggleHeldMode();
+  else if (key === "g") toggleHeldOk();
+  else if (key === "t") toggleCircleMode();
+  else if (key === " ") play();
+  else if (key === "m") toggleReviewed();
+  else if (key === "n") nextToDo();
+  else if (heldMode) return;
   else if (key === "a") nudge(-0.5, 0);
   else if (key === "d") nudge(0.5, 0);
   else if (key === "w") nudge(0, -0.5);
@@ -498,6 +736,7 @@ fetch("/data").then(answer => answer.json()).then(loaded => {
   data = loaded;
   sheets = data.sheets;
   fixes = data.corrections.sheets || {};
+  heldFix = data.held || {};
   buildList();
   open(sheets.find(s => s.name === location.hash.slice(1)) || sheets[0]);
 });

@@ -12,6 +12,8 @@
 #include "../../wkHud/src/wkHud.h"
 #include "../../wkZoom/src/wkZoom.h"
 #include "../../common/settings.h"
+#include "teams.h"
+#include "voice.h"
 
 namespace {
 //Addresses in WA.exe 3.8.1 as linked at 0x400000; the image is relocated at run time.
@@ -20,6 +22,11 @@ const DWORD SessionAddress = 0x7A0884; //GameSession*, null outside a match.
 const DWORD SessionRuntime = 0xA0, RuntimeWorld = 0x488;
 const DWORD WorldCameraX = 0x8CEC, WorldCameraY = 0x8CF0; //16.16 world position shown at the middle of the frame.
 const DWORD WormTeam = 0xFC, WormIndex = 0x100;
+//The match setup: a record per team with its name; teams and worms are numbered from 1.
+const DWORD GameInfo = 0x87D438, InfoTeams = 0x450, InfoTeamSize = 0xBB8, InfoTeamName = 0x6, TeamNameSize = 17;
+const DWORD MaxTeams = 6, MaxWorms = 8;
+//A stretch without any worm drawn after which the next one counts as a new match, in milliseconds.
+const DWORD MatchGap = 3000;
 const DWORD SpriteMirror = 0x40000, SpriteReverse = 0x800000;
 
 
@@ -40,7 +47,19 @@ const DWORD FirstShortReverse = 469, LastShortReverse = 471;
 struct FTrackFrame { BYTE Flags, Radius; short X, Y, Tilt; BYTE Eye[4]; short ClipAngle, ClipDistance; };
 #pragma pack(pop)
 
-struct FSheet { int W, H, Count; WORD Play; const FTrackFrame* Frames; };
+struct FSheet { int W, H, Count; WORD Play; const FTrackFrame* Frames; int Held; };
+
+//The pixels of what the worm holds in each frame of one sheet (held.wkover), drawn again over the hat.
+struct FHeldSheet {
+    int W, H, Count;
+    const BYTE* Palette;
+    //Per frame: left, top, right, bottom, then the box's colour numbers.
+    std::vector<const BYTE*> Frames;
+    IDirect3DTexture9* Texture;
+    bool bTried;
+};
+//Frames sit side by side in a held sheet's texture, this many to a row.
+const int HeldColumns = 8;
 
 //What WA drew for one worm this frame.
 struct FWormDraw { BYTE* Worm; DWORD Sprite, Phase; long X, Y, CameraX, CameraY; };
@@ -51,9 +70,12 @@ struct FVertex { float X, Y, Z, Rhw, U, V; };
 
 char LogPath[MAX_PATH] = "wkSkin.log";
 wchar_t DataDir[MAX_PATH] = L"wkSkin";
+wchar_t GameDir[MAX_PATH] = L".";
 DWORD Delta = 0;
 std::vector<BYTE> TrackData;
 std::vector<FSheet> Sheets;
+std::vector<BYTE> HeldData;
+std::vector<FHeldSheet> HeldSheets;
 //Sheet index + 1 for each WA sprite id.
 WORD SheetOfSprite[0x10000] = {};
 std::vector<FHat> Hats;
@@ -61,6 +83,10 @@ BYTE* CurrentWorm = nullptr;
 std::vector<FWormDraw> Pending, Shown;
 DWORD ShownAt = 0;
 IDirect3DStateBlock9* SavedState = nullptr;
+//Hats are drawn here first, one texel a world pixel, then enlarged unfiltered so their pixels match the worms'.
+IDirect3DTexture9* PixelLayer = nullptr;
+int PixelLayerW = 0, PixelLayerH = 0;
+bool bSmooth = false;
 void (__cdecl* GetFrame)(FWkZoomFrame*) = nullptr;
 bool bReported = false;
 int LogLeft = 0;
@@ -78,20 +104,53 @@ void Logf(const char* Format, ...) {
 
 template <typename T> T& Field(void* Base, DWORD Offset) { return *reinterpret_cast<T*>(static_cast<BYTE*>(Base) + Offset); }
 
-bool LoadTrack() {
-    std::wstring Path = std::wstring(DataDir) + L"\\head.wktrack";
+bool ReadData(const wchar_t* Name, std::vector<BYTE>& Data) {
+    std::wstring Path = std::wstring(DataDir) + L"\\" + Name;
     HANDLE File = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (File == INVALID_HANDLE_VALUE) return false;
     DWORD Size = GetFileSize(File, nullptr), Got = 0;
-    TrackData.resize(Size);
-    bool bRead = ReadFile(File, TrackData.data(), Size, &Got, nullptr) && Got == Size;
+    Data.resize(Size);
+    bool bRead = ::ReadFile(File, Data.data(), Size, &Got, nullptr) && Got == Size;
     CloseHandle(File);
-    if (!bRead || Size < 8 || memcmp(TrackData.data(), "WKT3", 4) != 0) return false;
+    return bRead;
+}
+
+//Optional: without the file nothing is drawn over the hats.
+void LoadHeld() {
+    if (!ReadData(L"held.wkover", HeldData) || HeldData.size() < 8 || memcmp(HeldData.data(), "WKO1", 4) != 0) return;
+    size_t Size = HeldData.size(), At = 8;
+    DWORD SheetCount = *reinterpret_cast<DWORD*>(&HeldData[4]);
+    for (DWORD I = 0; I < SheetCount; ++I) {
+        if (At + 24 + 768 > Size) break;
+        const char* Name = reinterpret_cast<const char*>(&HeldData[At]);
+        const WORD* Head = reinterpret_cast<const WORD*>(&HeldData[At + 16]);
+        FHeldSheet Held = {Head[0], Head[1], Head[2], &HeldData[At + 24], {}, nullptr, false};
+        At += 24 + 768;
+        for (int F = 0; F < Held.Count; ++F) {
+            if (At + 4 > Size) return;
+            const BYTE* Box = &HeldData[At];
+            if (Box[2] < Box[0] || Box[3] < Box[1] || Box[2] > Held.W || Box[3] > Held.H) return;
+            At += 4 + (Box[2] - Box[0]) * (Box[3] - Box[1]);
+            if (At > Size) return;
+            Held.Frames.push_back(Box);
+        }
+        for (FSheet& Sheet : Sheets) {
+            const char* SheetName = reinterpret_cast<const char*>(Sheet.Frames) - 24;
+            if (strncmp(SheetName, Name, 16) == 0 && Sheet.Count == Held.Count && Sheet.W == Held.W && Sheet.H == Held.H) Sheet.Held = static_cast<int>(HeldSheets.size()) + 1;
+        }
+        HeldSheets.push_back(Held);
+    }
+}
+
+bool LoadTrack() {
+    if (!ReadData(L"head.wktrack", TrackData)) return false;
+    DWORD Size = static_cast<DWORD>(TrackData.size());
+    if (Size < 8 || memcmp(TrackData.data(), "WKT3", 4) != 0) return false;
     DWORD At = 8, SheetCount = *reinterpret_cast<DWORD*>(&TrackData[4]);
     for (DWORD I = 0; I < SheetCount; ++I) {
         if (At + 24 > Size) return false;
         const WORD* Head = reinterpret_cast<const WORD*>(&TrackData[At + 16]);
-        FSheet Sheet = {Head[0], Head[1], Head[2], Head[3], reinterpret_cast<const FTrackFrame*>(&TrackData[At + 24])};
+        FSheet Sheet = {Head[0], Head[1], Head[2], Head[3], reinterpret_cast<const FTrackFrame*>(&TrackData[At + 24]), 0};
         At += 24 + Sheet.Count * sizeof(FTrackFrame);
         if (At > Size) return false;
         Sheets.push_back(Sheet);
@@ -114,6 +173,56 @@ void FindHats() {
         Hats.push_back({Folder + Found.cFileName, nullptr, false});
     } while (FindNextFileW(Search, &Found));
     FindClose(Search);
+}
+
+//The looks of the teams built from folders (teams.h): per team its worms in roster order, a worm without a hat is drawn bare.
+struct FLook { int Hat; float HeadSize; };
+struct FTeam { std::string Name; std::vector<FLook> Worms; };
+std::vector<FTeam> Looks;
+size_t Placeholders = 0;
+bool bSeen[MaxTeams + 1][MaxWorms + 1];
+
+int RosterHat(const std::wstring& Path) {
+    for (size_t I = Placeholders; I < Hats.size(); ++I)
+        if (_wcsicmp(Hats[I].Path.c_str(), Path.c_str()) == 0) return static_cast<int>(I);
+    Hats.push_back({Path, nullptr, false});
+    return static_cast<int>(Hats.size() - 1);
+}
+
+//Reads every team folder again; called on the drawing thread when a match starts, so a changed roster or picture shows in the next match.
+void LoadTeams() {
+    for (size_t I = Placeholders; I < Hats.size(); ++I)
+        if (Hats[I].Texture) Hats[I].Texture->Release();
+    Hats.resize(Placeholders);
+    Looks.clear();
+    memset(bSeen, 0, sizeof(bSeen));
+    for (const Teams::FTeam& Folder : Teams::Read(GameDir, &Logf)) {
+        FTeam Team = {Folder.Name, {}};
+        for (const Teams::FWorm& Worm : Folder.Worms) Team.Worms.push_back({Worm.Hat.empty() ? -1 : RosterHat(Worm.Hat), Worm.HeadSize});
+        Looks.push_back(Team);
+    }
+}
+
+//The look of a worm: from its team's folder when one has the team's name; with no team folders at all every worm gets a placeholder hat.
+bool LookOf(void* Worm, FLook& Look) {
+    DWORD Team = Field<DWORD>(Worm, WormTeam), Index = Field<DWORD>(Worm, WormIndex);
+    if (Looks.empty()) {
+        Look = {static_cast<int>((Team * 3 + Index) % (Placeholders ? Placeholders : 1)), 1.0f};
+        return Placeholders > 0;
+    }
+    if (Team < 1 || Team > MaxTeams || Index < 1 || Index > MaxWorms) return false;
+    char Name[TeamNameSize + 1] = {};
+    memcpy(Name, reinterpret_cast<const BYTE*>(GameInfo + Delta) + InfoTeams + (Team - 1) * InfoTeamSize + InfoTeamName, TeamNameSize);
+    const FTeam* Match = nullptr;
+    for (const FTeam& Each : Looks)
+        if (_stricmp(Each.Name.c_str(), Name) == 0) Match = &Each;
+    if (!bSeen[Team][Index]) {
+        bSeen[Team][Index] = true;
+        Logf("team %u \"%s\" worm %u: %s", Team, Name, Index, !Match ? "no team folder with this name" : Index > Match->Worms.size() ? "not in the roster" : Match->Worms[Index - 1].Hat < 0 ? "no hat" : "hat from the roster");
+    }
+    if (!Match || Index > Match->Worms.size()) return false;
+    Look = Match->Worms[Index - 1];
+    return Look.Hat >= 0;
 }
 
 //Decode a picture file into a texture with premultiplied alpha and mip levels.
@@ -153,6 +262,32 @@ IDirect3DTexture9* LoadTexture(IDirect3DDevice9* Device, const wchar_t* Path) {
     return Texture;
 }
 
+IDirect3DTexture9* HeldTexture(IDirect3DDevice9* Device, FHeldSheet& Held) {
+    if (Held.bTried) return Held.Texture;
+    Held.bTried = true;
+    int Rows = (Held.Count + HeldColumns - 1) / HeldColumns;
+    if (FAILED(Device->CreateTexture(Held.W * HeldColumns, Held.H * Rows, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &Held.Texture, nullptr))) return nullptr;
+    D3DLOCKED_RECT Lock = {};
+    if (FAILED(Held.Texture->LockRect(0, &Lock, nullptr, 0))) {
+        Held.Texture->Release();
+        return Held.Texture = nullptr;
+    }
+    for (int Y = 0; Y < Held.H * Rows; ++Y) memset(static_cast<BYTE*>(Lock.pBits) + Y * Lock.Pitch, 0, Held.W * HeldColumns * 4);
+    for (int F = 0; F < Held.Count; ++F) {
+        const BYTE* Box = Held.Frames[F];
+        const BYTE* Pixel = Box + 4;
+        for (int Y = Box[1]; Y < Box[3]; ++Y) {
+            DWORD* Row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(Lock.pBits) + (F / HeldColumns * Held.H + Y) * Lock.Pitch) + F % HeldColumns * Held.W;
+            for (int X = Box[0]; X < Box[2]; ++X, ++Pixel) {
+                const BYTE* Colour = Held.Palette + *Pixel * 3;
+                if (*Pixel) Row[X] = 0xFF000000 | Colour[0] << 16 | Colour[1] << 8 | Colour[2];
+            }
+        }
+    }
+    Held.Texture->UnlockRect(0);
+    return Held.Texture;
+}
+
 //Which frame of a sheet WA shows for a phase (0 to 0x10000 over the animation): its sprite blit 0x56B080 and frame lookup 0x4FAD30.
 int FrameAt(DWORD Sprite, DWORD Phase, const FSheet& Sheet) {
     long At = static_cast<long>(Phase);
@@ -188,21 +323,25 @@ int ClipPolygon(const FVertex* In, int Count, float Nx, float Ny, float Distance
     return Kept;
 }
 
-void DrawHat(IDirect3DDevice9* Device, const FWormDraw& Draw, float Scale, float CentreX, float CentreY) {
+void DrawHat(IDirect3DDevice9* Device, const FWormDraw& Draw, float Scale, float CentreX, float CentreY, bool bOnPixels) {
     WORD Slot = SheetOfSprite[Draw.Sprite & 0xFFFF];
     if (!Slot) return;
     const FSheet& Sheet = Sheets[Slot - 1];
-    const FTrackFrame& Track = Sheet.Frames[FrameAt(Draw.Sprite, Draw.Phase, Sheet)];
+    int Frame = FrameAt(Draw.Sprite, Draw.Phase, Sheet);
+    const FTrackFrame& Track = Sheet.Frames[Frame];
     if (Track.Flags & FlagNoHead) return;
-    FHat& Hat = Hats[(Field<DWORD>(Draw.Worm, WormTeam) * 3 + Field<DWORD>(Draw.Worm, WormIndex)) % Hats.size()];
+    FLook Look = {};
+    if (!LookOf(Draw.Worm, Look)) return;
+    FHat& Hat = Hats[Look.Hat];
     if (!Hat.bTried) {
         Hat.bTried = true;
         Hat.Texture = LoadTexture(Device, Hat.Path.c_str());
+        if (!Hat.Texture) Logf("hat picture not found or not readable: %ls", Hat.Path.c_str());
     }
     if (!Hat.Texture) return;
 
     //The picture as a square on the sprite's canvas, turned with the head.
-    float HeadX = Track.X / 16.0f, HeadY = Track.Y / 16.0f, Half = Track.Radius / HeadShare;
+    float HeadX = Track.X / 16.0f, HeadY = Track.Y / 16.0f, Half = Track.Radius / HeadShare * Look.HeadSize;
     float Turn = Track.Tilt / 100.0f * 3.14159265f / 180.0f, Cos = cosf(Turn), Sin = sinf(Turn);
     const float Corner[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
     FVertex Square[4], Shape[8];
@@ -222,17 +361,66 @@ void DrawHat(IDirect3DDevice9* Device, const FWormDraw& Draw, float Scale, float
     //Canvas to world (the canvas is centred on the worm, flipped when it faces the other way), then world to window.
     float WorldX = Draw.X / 65536.0f - Sheet.W / 2.0f, WorldY = Draw.Y / 65536.0f - Sheet.H / 2.0f;
     float CameraX = Draw.CameraX / 65536.0f, CameraY = Draw.CameraY / 65536.0f;
-    for (int I = 0; I < Count; ++I) {
-        float X = Draw.Sprite & SpriteMirror ? Sheet.W - Shape[I].X : Shape[I].X;
-        Shape[I].X = (WorldX + X - CameraX) * Scale + CentreX - 0.5f;
-        Shape[I].Y = (WorldY + Shape[I].Y - CameraY) * Scale + CentreY - 0.5f;
+    if (bOnPixels) {
+        //WA places a sprite on whole pixels.
+        WorldX = static_cast<float>((Draw.X >> 16) - Sheet.W / 2);
+        WorldY = static_cast<float>((Draw.Y >> 16) - Sheet.H / 2);
+        CameraX = static_cast<float>(Draw.CameraX >> 16);
+        CameraY = static_cast<float>(Draw.CameraY >> 16);
     }
+    auto ToTarget = [&](FVertex* Points, int Number) {
+        for (int I = 0; I < Number; ++I) {
+            float X = Draw.Sprite & SpriteMirror ? Sheet.W - Points[I].X : Points[I].X;
+            Points[I].X = (WorldX + X - CameraX) * Scale + CentreX - 0.5f;
+            Points[I].Y = (WorldY + Points[I].Y - CameraY) * Scale + CentreY - 0.5f;
+        }
+    };
+    ToTarget(Shape, Count);
     Device->SetTexture(0, Hat.Texture);
     Device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, Count - 2, Shape, sizeof(FVertex));
+
+    //What the worm holds goes back over the hat: the frame's own pixels, one to one.
+    if (!Sheet.Held) return;
+    FHeldSheet& Held = HeldSheets[Sheet.Held - 1];
+    const BYTE* Box = Held.Frames[Frame];
+    if (Box[0] == Box[2] || !HeldTexture(Device, Held)) return;
+    float TexW = static_cast<float>(Held.W * HeldColumns), TexH = static_cast<float>(Held.H * ((Held.Count + HeldColumns - 1) / HeldColumns));
+    float CellX = static_cast<float>(Frame % HeldColumns * Held.W), CellY = static_cast<float>(Frame / HeldColumns * Held.H);
+    FVertex Part[4];
+    for (int I = 0; I < 4; ++I) {
+        float X = Box[Corner[I][0] < 0 ? 0 : 2], Y = Box[Corner[I][1] < 0 ? 1 : 3];
+        Part[I] = {X, Y, 0.0f, 1.0f, (CellX + X) / TexW, (CellY + Y) / TexH};
+    }
+    ToTarget(Part, 4);
+    Device->SetTexture(0, Held.Texture);
+    Device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    Device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    Device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    Device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, Part, sizeof(FVertex));
+    Device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    Device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    Device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+}
+
+void ReleasePixelLayer() {
+    if (PixelLayer) PixelLayer->Release();
+    PixelLayer = nullptr;
+}
+
+IDirect3DSurface9* PixelLayerSurface(IDirect3DDevice9* Device, int W, int H) {
+    if (PixelLayer && (PixelLayerW != W || PixelLayerH != H)) ReleasePixelLayer();
+    if (!PixelLayer && FAILED(Device->CreateTexture(W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &PixelLayer, nullptr))) return nullptr;
+    PixelLayerW = W;
+    PixelLayerH = H;
+    IDirect3DSurface9* Surface = nullptr;
+    PixelLayer->GetSurfaceLevel(0, &Surface);
+    return Surface;
 }
 
 void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
     if (!Pending.empty()) {
+        //Worms are drawn again after a while without any: a match has started.
+        if (!ShownAt || GetTickCount() - ShownAt > MatchGap) LoadTeams();
         Shown.swap(Pending);
         Pending.clear();
         ShownAt = GetTickCount();
@@ -246,11 +434,15 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
     float Scale = static_cast<float>(Desc.Width) / Frame.LogicalW;
 
     IDirect3DSurface9* OldTarget = nullptr;
+    IDirect3DSurface9* OldDepth = nullptr;
+    IDirect3DSurface9* Layer = bSmooth ? nullptr : PixelLayerSurface(Device, Frame.LogicalW, Frame.LogicalH);
     Device->GetRenderTarget(0, &OldTarget);
+    Device->GetDepthStencilSurface(&OldDepth);
     SavedState->Capture();
-    Device->SetRenderTarget(0, Target);
+    Device->SetDepthStencilSurface(nullptr);
+    Device->SetRenderTarget(0, Layer ? Layer : Target);
     D3DVIEWPORT9 Viewport = {0, 0, Desc.Width, Desc.Height, 0.0f, 1.0f};
-    Device->SetViewport(&Viewport);
+    if (!Layer) Device->SetViewport(&Viewport);
     if (SUCCEEDED(Device->BeginScene())) {
         Device->SetVertexShader(nullptr);
         Device->SetPixelShader(nullptr);
@@ -285,10 +477,27 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
         Device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
         Device->SetRenderState(D3DRS_FOGENABLE, FALSE);
         Device->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
-        for (const FWormDraw& Draw : Shown) DrawHat(Device, Draw, Scale, Desc.Width / 2.0f, Desc.Height / 2.0f);
+        if (Layer) {
+            Device->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
+            for (const FWormDraw& Draw : Shown) DrawHat(Device, Draw, 1.0f, static_cast<float>(Frame.LogicalW / 2), static_cast<float>(Frame.LogicalH / 2), true);
+            Device->SetRenderTarget(0, Target);
+            Device->SetViewport(&Viewport);
+            Device->SetTexture(0, PixelLayer);
+            Device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            Device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            Device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+            float Right = Desc.Width - 0.5f, Bottom = Desc.Height - 0.5f;
+            const FVertex Whole[4] = {{-0.5f, -0.5f, 0, 1, 0, 0}, {Right, -0.5f, 0, 1, 1, 0}, {Right, Bottom, 0, 1, 1, 1}, {-0.5f, Bottom, 0, 1, 0, 1}};
+            Device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, Whole, sizeof(FVertex));
+        } else {
+            for (const FWormDraw& Draw : Shown) DrawHat(Device, Draw, Scale, Desc.Width / 2.0f, Desc.Height / 2.0f, false);
+        }
         Device->EndScene();
     }
     SavedState->Apply();
+    Device->SetDepthStencilSurface(OldDepth);
+    if (OldDepth) OldDepth->Release();
+    if (Layer) Layer->Release();
     if (OldTarget) {
         Device->SetRenderTarget(0, OldTarget);
         OldTarget->Release();
@@ -303,6 +512,7 @@ void __cdecl Overlay(EWkZoomEvent Event, IDirect3DDevice9* Device, IDirect3DSurf
     if (Event == EWkZoomEvent::Release) {
         if (SavedState) SavedState->Release();
         SavedState = nullptr;
+        ReleasePixelLayer();
     } else if (Event == EWkZoomEvent::Draw && Device && Target) {
         DrawOverlay(Device, Target);
     }
@@ -364,7 +574,7 @@ DWORD WINAPI Connect(LPVOID) {
     }
     SetCallback(WormSite, &OnWorm, nullptr);
     SetCallback(SpriteSite, &OnWormSprite, nullptr);
-    Logf("hooked: %u sheets tracked, %u hats", static_cast<unsigned>(Sheets.size()), static_cast<unsigned>(Hats.size()));
+    Logf("hooked: %u sheets tracked, %u with something held, %u hats", static_cast<unsigned>(Sheets.size()), static_cast<unsigned>(HeldSheets.size()), static_cast<unsigned>(Hats.size()));
     return 0;
 }
 
@@ -374,17 +584,23 @@ void Install() {
     if (wchar_t* Slash = wcsrchr(Exe, L'\\')) {
         *Slash = 0;
         swprintf_s(DataDir, L"%s\\wkSkin", Exe);
+        wcscpy_s(GameDir, Exe);
         snprintf(LogPath, sizeof(LogPath), "%ls\\wkSkin.log", Exe);
     }
     DeleteFileA(LogPath);
     Delta = reinterpret_cast<DWORD>(GetModuleHandleA(nullptr)) - ImageBase;
     Logf("wkSkin loaded");
-    //Settings, under "skin" in User\\settings.json: "off": 1 draws nothing, "log": 1 logs the first sprites drawn.
+    //The team list comes first: WA reads its team file early, and this works with the hats turned off.
+    Teams::Install(GameDir, &Logf);
+    Voice::Install(GameDir, &Logf);
+    //Settings, under "skin" in User\\settings.json: "off": 1 draws nothing, "log": 1 logs the first sprites drawn, "smooth": 1 draws hats at window sharpness.
     if (WkSetting("skin", "off", 0) == 1) return Logf("turned off in settings.json");
     if (WkSetting("skin", "log", 0) == 1) LogLeft = 4000;
+    bSmooth = WkSetting("skin", "smooth", 0) == 1;
     if (!LoadTrack()) return Logf("no usable head.wktrack in the wkSkin folder; no hats");
+    LoadHeld();
     FindHats();
-    if (Hats.empty()) return Logf("no pictures in wkSkin\\hats; no hats");
+    Placeholders = Hats.size();
     if (HANDLE Thread = CreateThread(nullptr, 0, &Connect, nullptr, 0, nullptr)) CloseHandle(Thread);
 }
 }

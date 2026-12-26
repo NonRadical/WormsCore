@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "Player One",
+  "author": "example",
+  "fallback_to_game_voice": true,
+  "voice": {
+    "bank": "Scouser"
+  }
+}

@@ -14,6 +14,11 @@
 # right and bottom exclusive), clip angle (i16, 1/100 degree) and clip distance (i16, 1/16 pixel).
 # After the sheets: a count (u32) and that many pairs (u16 each) of a WA sprite id and the index of the sheet it draws,
 # from the engine's list of stock sprite ids; a sheet WA never draws by itself (the put-away sheets) has none.
+# track/weapons.json holds the model's outlines of what the worm holds, per sheet and frame (ask_codex.py weapons); from them
+# track/held.wkover is written: the pixels of held things, which the game draws again over a hat or head.
+# track/held_fixes.json holds pixels set by hand in the editor's held mode, per sheet and frame: "on" and "off" lists of [x, y] over the outlines' answer.
+# File: "WKO1", sheet count (u32), then per sheet: name (16 bytes), canvas w, h, frame count, unused (u16 each), 256 colours (r, g, b),
+# then per frame: left, top, right, bottom (u8 each, right and bottom exclusive) and (right - left) * (bottom - top) colour numbers, 0 = nothing.
 # Clip: with n = (-sin angle, cos angle), a canvas point p is hidden when p.n > distance (angle 0 = everything below a level line).
 import json, math, os, re, struct, sys, time
 import numpy as np
@@ -184,7 +189,8 @@ def fit_head(whole, ex, ey, model, previous):
     return cx, cy, angle
 
 
-def track_frame(sheet, frame, skin_index, model=None, previous=None):
+def eye_pixels(sheet, frame, skin_index):
+    # The frame's opaque pixels, body, eye whites and pupils.
     rgb = sheet.palette[frame]
     opaque = frame > 0
     white = opaque & (rgb.min(axis=2) > 215)
@@ -202,7 +208,11 @@ def track_frame(sheet, frame, skin_index, model=None, previous=None):
         own[ys, xs] = True
         around = grow(grow(own, True), True) & ~white & ~dark
         if around.sum() and body[around].sum() >= EYE_SURROUND * around.sum(): eyes[ys, xs] = True
-    pupils = dark & grow(eyes, True)
+    return opaque, body, eyes, dark & grow(eyes, True)
+
+
+def track_frame(sheet, frame, skin_index, model=None, previous=None):
+    opaque, body, eyes, pupils = eye_pixels(sheet, frame, skin_index)
     whole = body | eyes | pupils
     whole = whole | (opaque & shrink(grow(whole, True), True))
     if whole.sum() < 20: return None
@@ -380,6 +390,128 @@ def apply_corrections(sheets, tracks, corrections, radius):
     return out
 
 
+def worm_coloured(palette):
+    # Skin pinks and the browns of the worm's own outline, as against the colours of things it holds.
+    r, g, b = palette[:, 0], palette[:, 1], palette[:, 2]
+    return (r - g >= 8) & (np.abs(g - b) <= 10)
+
+
+def held_mask(sheet, frame, outlines, eyes=None):
+    # The frame's pixels inside the outlines; within a pixel of an outline's edge only pixels that are not worm coloured (nor eyes, when given) count.
+    fine = 8
+    picture = Image.new("L", (sheet.w * fine, sheet.h * fine), 0)
+    draw = ImageDraw.Draw(picture)
+    for outline in outlines:
+        if len(outline) >= 3: draw.polygon([(x * fine, y * fine) for x, y in outline], fill=255)
+    inside = np.asarray(picture.resize((sheet.w, sheet.h), Image.BOX)) >= 128
+    core = shrink(inside)
+    edge = grow(inside) & ~core
+    if eyes is not None: edge = edge & ~eyes
+    return (frame > 0) & (core | (edge & ~worm_coloured(sheet.palette)[frame]))
+
+
+BARE = ("wutllnk", "wutllnkd", "wutllnku")  # the worm taking out something that is not drawn: the same poses as the *lnk and *bak sheets, with nothing over the eyes
+EYE_SHIFT = 3                               # a frame is laid over a bare one up to this many pixels off
+EYE_REFS, EYES_OF, OWN_EYES, SKIN = [], {}, {}, []
+
+
+def skin_reference():
+    # The standing worm's skin colours, as compute() takes them.
+    if not SKIN:
+        files = read_dir(os.path.join(config.GAME_DIR, "DATA", "Gfx", "Gfx.dir"))
+        standing = Sheet(REFERENCE[0], files[REFERENCE[0] + ".spr"])
+        first = standing.frames[REFERENCE[1]]
+        used = standing.palette[np.unique(first[first > 0])]
+        SKIN.append(used[(used.min(axis=1) <= 215) & (used.max(axis=1) >= 70)])
+        SKIN.append(files)
+    return SKIN[0]
+
+
+def own_eyes(sheet, i):
+    # The eye whites and pupils the tracker's eye finder sees in the frame itself.
+    key = sheet.name, i
+    if key not in OWN_EYES:
+        _, _, eyes, pupils = eye_pixels(sheet, sheet.frames[i], skin_colours(sheet, skin_reference()))
+        OWN_EYES[key] = eyes | pupils
+    return OWN_EYES[key]
+
+
+def bare_eyes(sheet, i):
+    # The frame's pixels that are the worm's eyes going by the bare sheets: the bare frame and offset with the most pixels in common is found,
+    # and what is the same as its eyes (and a pixel round them) is eye. The model often takes eye pixels beside a weapon for part of it.
+    key = sheet.name, i
+    if key in EYES_OF: return EYES_OF[key]
+    if not EYE_REFS:
+        reference, files = skin_reference(), SKIN[1]
+        for name in BARE:
+            bare = Sheet(name, files[name + ".spr"])
+            for frame in bare.frames:
+                _, _, eyes, pupils = eye_pixels(bare, frame, skin_colours(bare, reference))
+                EYE_REFS.append((np.where((frame > 0)[..., None], bare.palette[frame], -1), grow(eyes | pupils, True)))
+    frame = sheet.frames[i]
+    out = np.zeros(frame.shape, bool)
+    if frame.shape == EYE_REFS[0][1].shape:
+        rgb = np.where((frame > 0)[..., None], sheet.palette[frame], -2)
+        most = -1
+        for colours, eyes in EYE_REFS:
+            for dy in range(-EYE_SHIFT, EYE_SHIFT + 1):
+                for dx in range(-EYE_SHIFT, EYE_SHIFT + 1):
+                    same = (rgb == np.roll(colours, (dy, dx), (0, 1))).all(axis=2)
+                    if same.sum() > most: most, out = same.sum(), same & np.roll(eyes, (dy, dx), (0, 1))
+    EYES_OF[key] = out
+    return out
+
+
+def load_weapons():
+    path = os.path.join(TRACK, "weapons.json")
+    for _ in range(20):
+        try:
+            return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+        except ValueError:
+            time.sleep(0.1)
+    return {}
+
+
+def load_held_fixes():
+    path = os.path.join(TRACK, "held_fixes.json")
+    return json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+
+
+def held_pixels(sheet, i, outlines, fix):
+    # A frame's held pixels: the outlines' answer with the pixels set by hand over it.
+    frame = sheet.frames[i]
+    # Eyes are kept out two ways: the frame's own eyes at an outline's edge, and what matches a bare worm's eyes anywhere.
+    mask = held_mask(sheet, frame, outlines, own_eyes(sheet, i)) & ~bare_eyes(sheet, i) if outlines else np.zeros(frame.shape, bool)
+    for key, value in (("on", True), ("off", False)):
+        for x, y in (fix or {}).get(key, []):
+            if 0 <= x < sheet.w and 0 <= y < sheet.h: mask[y, x] = value
+    return mask & (frame > 0)
+
+
+def write_held(sheets):
+    weapons, fixes = load_weapons(), load_held_fixes()
+    empty = lambda n: [[] for _ in sheets[n].frames]
+    weapons = {n: weapons[n] if len(weapons.get(n, [])) == len(sheets[n].frames) else empty(n) for n in sheets}
+    kept = [n for n in sorted(sheets) if any(weapons[n]) or any(f.get("on") for f in fixes.get(n, {}).get("frames", {}).values())]
+    path = os.path.join(TRACK, "held.wkover")
+    with open(path + ".tmp", "wb") as out:
+        out.write(b"WKO1" + struct.pack("<I", len(kept)))
+        for name in kept:
+            sheet = sheets[name]
+            out.write(name.encode("latin1")[:15].ljust(16, b"\0") + struct.pack("<HHHH", sheet.w, sheet.h, len(sheet.frames), 0))
+            out.write(bytes(int(v) for v in sheet.palette.reshape(-1)))
+            for i, frame in enumerate(sheet.frames):
+                mask = held_pixels(sheet, i, weapons[name][i], fixes.get(name, {}).get("frames", {}).get(str(i)))
+                ys, xs = np.nonzero(mask)
+                if not len(ys) or sheet.w > 255 or sheet.h > 255:
+                    out.write(bytes(4))
+                    continue
+                box = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+                out.write(bytes(int(v) for v in box) + np.where(mask, frame, 0)[box[1]:box[3], box[0]:box[2]].astype(np.uint8).tobytes())
+    os.replace(path + ".tmp", path)
+    return kept
+
+
 def clamp16(value):
     return max(-32768, min(32767, round(value)))
 
@@ -415,6 +547,7 @@ def main():
     auto, _ = apply_proposals(sheets, auto, radius)
     tracks = apply_corrections(sheets, auto, load_corrections(), radius)
     kept = write(sheets, tracks)
+    print("%d sheets with something held" % len(write_held(sheets)))
     rows = [r for n in kept for r in tracks[n]]
     hand = sum(1 for r in rows if r["flags"] & HAND)
     model = sum(1 for r in rows if r["flags"] & MODEL and not r["flags"] & HAND)

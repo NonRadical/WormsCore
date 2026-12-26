@@ -1,0 +1,8 @@
+{
+  "worms": [
+    { "name": "Top Hat", "hat": "tophat", "fallback_to_team_voice": true },
+    { "name": "Big Crown", "hat": "crown", "head_size": 1.5, "fallback_to_team_voice": true, "voice": "Russian" },
+    { "name": "Bare", "fallback_to_team_voice": true },
+    { "name": "Small Party", "hat": "party", "head_size": 0.75, "fallback_to_team_voice": true }
+  ]
+}

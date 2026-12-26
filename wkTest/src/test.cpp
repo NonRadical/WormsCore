@@ -32,6 +32,8 @@ const DWORD ImageBase = 0x400000;
 const DWORD CallBeforeMatch = 0x4EC63B; //A call in the front end's "run a match" routine, just ahead of the match itself.
 const DWORD GameInfo = 0x87D438;        //The match setup the front end has filled in by then.
 const DWORD TeamRecords = 0x450, TeamRecordSize = 0xBB8, TeamWormCount = 0xBB4, TeamName = 0x6;
+//Worm names in a team record: 17 bytes each, 0x28 apart.
+const DWORD TeamWormNames = 0xA77, TeamWormSize = 0x28;
 const int MaxTeams = 6;
 //The match runs while this field of the session object is 0.
 //Setting it sends the game back to the front end screen it came from.
@@ -108,10 +110,42 @@ bool Argument(const char* Name, char* Out, size_t Size) {
 
 void ResetFlight();
 
+//Gives a match team the name and worm names of a team in the list wkSkin makes from team folders (wkSkin\teams\WG.WGT beside WA.exe).
+//The file: an 11 byte header with the team count at 5, then 2032 bytes a team starting with its name and 8 worm names, 17 bytes each.
+bool TakeFolderTeam(BYTE* Team, const char* Wanted) {
+    const size_t Header = 11, Record = 2032, NameSize = 17, Worms = 8;
+    char Path[MAX_PATH] = "";
+    GetModuleFileNameA(nullptr, Path, MAX_PATH);
+    if (char* Slash = strrchr(Path, '\\')) *Slash = 0;
+    strcat_s(Path, "\\wkSkin\\teams\\WG.WGT");
+    FILE* File = nullptr;
+    if (fopen_s(&File, Path, "rb") != 0 || !File) return false;
+    BYTE Head[Header] = {}, Data[Record];
+    bool bFound = false;
+    if (fread(Head, 1, Header, File) == Header)
+        for (int I = 0; I < Head[5] && !bFound && fread(Data, 1, Record, File) == Record; ++I) bFound = _stricmp(reinterpret_cast<char*>(Data), Wanted) == 0;
+    fclose(File);
+    if (!bFound) return false;
+    memcpy(Team + TeamName, Data, NameSize);
+    for (size_t W = 0; W < Worms; ++W) memcpy(Team + TeamWormNames + W * TeamWormSize, Data + NameSize * (1 + W), NameSize);
+    return true;
+}
+
 void BeforeMatch() {
     if (!Scenario[0]) return;
     ResetFlight();
     BYTE* Info = At<BYTE>(GameInfo);
+    //wkteams=A,B: the match's teams in order become these folder teams (names without spaces).
+    char Wanted[256] = "";
+    Argument("wkteams", Wanted, sizeof(Wanted));
+    char* Next = Wanted;
+    for (int I = 0; I < MaxTeams && *Next; ++I) {
+        char* Comma = strchr(Next, ',');
+        if (Comma) *Comma = 0;
+        BYTE* Team = Info + TeamRecords + I * TeamRecordSize;
+        if (*reinterpret_cast<int*>(Team + TeamWormCount) > 0) Logf("team %d: %s folder team \"%s\"", I + 1, TakeFolderTeam(Team, Next) ? "is now" : "no", Next);
+        Next = Comma ? Comma + 1 : Next + strlen(Next);
+    }
     int Level = CpuLevel < 1 ? 1 : CpuLevel > 5 ? 5 : CpuLevel;
     for (int I = 0; I < MaxTeams; ++I) {
         BYTE* Team = Info + TeamRecords + I * TeamRecordSize;
