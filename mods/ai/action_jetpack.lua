@@ -3,6 +3,7 @@
 -- An evaluator has evaluate(), which returns a score from 0 to 1 and keeps the best plan it found in `plan`, and build(), which makes the execute states from that plan.
 -- evaluate() is called once a frame until it returns a number, so one that has more to do than fits a frame returns nil and goes on at the next call.
 
+local profiles = require("profiles")
 local scoring = require("scoring")
 
 local M = { name = "jetpack" }
@@ -21,7 +22,8 @@ function M.evaluator(turn)
     -- The score is how much better the best spot is than where the worm stands.
     function E:evaluate()
         local worm = turn.worm
-        local reach = nav.reach(worm)
+        local flying = profiles.flying(turn)
+        local reach = nav.reach(worm, { fuel_scale = flying.fuel_scale })
         local spot, score = scoring.best(reach.air:spots(8), turn.enemies)
         if not spot then
             self.note = "nothing to fly to"
@@ -33,7 +35,7 @@ function M.evaluator(turn)
             return 0
         end
         self.plan = { reach = reach, spot = spot }
-        self.note = string.format("to %d,%d, spot score %.2f, %d frames", spot.x, spot.y, score, spot.frames)
+        self.note = string.format("to %d,%d, spot score %.2f, %d frames%s", spot.x, spot.y, score, spot.frames, flying.fuel_scale > 1 and string.format(", counting on %d%% of its fuel", math.floor(flying.fuel_scale * 100 + 0.5)) or "")
         return gain
     end
 
@@ -44,7 +46,7 @@ function M.evaluator(turn)
             states = {
                 fly = {
                     enter = function(t)
-                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0 })
+                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0, flight_speed = profiles.flying(t).speed })
                     end,
                     update = function(t)
                         local move = plan.move

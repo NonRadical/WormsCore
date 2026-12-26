@@ -116,10 +116,10 @@ function M.action(config)
 
     -- The best shot from a position at any of the nearest enemies, with its hit quality; nil when none is worth it.
     -- `tried` (optional) gets one entry per target saying how its shot came out, for the notes and repro records.
-    -- How good a shot is, and how far off it may be fired, come from the worm's profile (turn.profile).
+    -- How good a shot is, and how far off it may be fired, come from the worm's profile for the weapon's skill (profiles.mind).
     local function aim(from, turn, tried)
         local best
-        local mind = turn.profile or profiles.sharp
+        local mind = turn.mind or profiles.mind(turn, config.skill)
         -- A worm with no foresight does not pick its shots for how they hold up under its own aim error.
         local foreseen = mind.traits.foresight > 0 and mind.aim_error or nil
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
@@ -279,9 +279,9 @@ function M.action(config)
                             if not plan.fired_shot then
                                 -- A throw starts at the worm's exact place, and a part of a pixel there changes where it bounces.
                                 plan.exact = { x = t.worm.x, y = t.worm.y }
-                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm), profile = t.profile })
+                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) })
                                 -- The plan was made for the spot's pixel, and the part of a pixel the worm stands on can undo it: then any enemy will do.
-                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm), profile = t.profile }) end
+                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) }) end
                                 if not found then
                                     -- The rest of the turn is planned again from here, without this weapon.
                                     t.gave_up = t.gave_up or {}
@@ -291,7 +291,7 @@ function M.action(config)
                                     return "await_ready"
                                 end
                                 -- The worm's aim error goes on whether or not it planned for it.
-                                plan.aim_error = t.profile and t.profile.aim_error
+                                plan.aim_error = profiles.mind(t, config.skill).aim_error
                                 plan.fired_shot = plan.aim_error and ai.apply_aim_error(found.shot, plan.aim_error) or found.shot
                             end
                             local shot = plan.fired_shot

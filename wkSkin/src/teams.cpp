@@ -358,6 +358,13 @@ bool PatchImport(HMODULE Module, const char* Dll, const char* Function, void* Re
 }
 }
 
+//One stat of a "stats" object: 0 to 100, 50 when left out.
+int Stat(const char* Stats, const char* Name) {
+    const char* Value = Member(Stats, Name);
+    int Number = Value ? atoi(Value) : 50;
+    return Number < 0 ? 0 : Number > 100 ? 100 : Number;
+}
+
 std::vector<FTeam> Read(const wchar_t* GameDir, FLog Log) {
     std::vector<FTeam> Out;
     std::wstring Root = std::wstring(GameDir) + L"\\User\\Teams\\";
@@ -388,7 +395,9 @@ std::vector<FTeam> Read(const wchar_t* GameDir, FLog Log) {
         const char* P = Member(Roster.c_str(), "worms");
         P = P && *P == '[' ? WkSettings::SkipSpace(P + 1) : nullptr;
         while (P && *P == '{' && Team.Worms.size() < WormCount) {
-            FWorm Worm = {GameText(JsonString(Member(P, "name"))), L"", 1.0f, {}, VoiceFlag(P, "fallback_to_team_voice")};
+            FWorm Worm = {GameText(JsonString(Member(P, "name"))), L"", 1.0f, {}, VoiceFlag(P, "fallback_to_team_voice"), {}};
+            const char* Stats = Member(P, "stats");
+            if (Stats && *Stats == '{') Worm.Stats = {true, Stat(Stats, "int"), Stat(Stats, "str"), Stat(Stats, "agi")};
             std::wstring Hat = Wide(JsonString(Member(P, "hat")));
             if (!Hat.empty()) Worm.Hat = Team.Folder + L"assets\\hats\\" + Hat + L".png";
             if (const char* Size = Member(P, "head_size")) {

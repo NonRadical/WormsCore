@@ -9,7 +9,9 @@ struct FVoiceLine { std::string Key; std::vector<std::wstring> Files; };
 struct FVoice { std::wstring Bank; std::vector<FVoiceLine> Lines; };
 //One worm of a roster: its name, the hat picture's path (empty for none), the head size (1 = the stock head) and its own voice.
 //bTeamVoice: a line its voice does not set is said as the team says it; without it the worm is silent there.
-struct FWorm { std::string Name; std::wstring Hat; float HeadSize; FVoice Voice; bool bTeamVoice; };
+//Stats: "stats": { "int": .., "str": .., "agi": .. } in the roster entry, each 0 to 100 (one left out is 50); bSet is false without the object.
+struct FStats { bool bSet; int Int, Str, Agi; };
+struct FWorm { std::string Name; std::wstring Hat; float HeadSize; FVoice Voice; bool bTeamVoice; FStats Stats; };
 //A team folder: names are in the game's one byte character set, Cpu is 0 for a player's team and 1 to 5 for a computer team.
 //bGameVoice: a line the team's voice does not set is said in the voice WA has for the team; without it the line is silent.
 struct FTeam { std::wstring Folder; std::string Name; int Cpu; std::vector<FWorm> Worms; FVoice Voice; bool bGameVoice; };

@@ -48,7 +48,7 @@ const int LayerWorms = 2, KindWorm = 0x12;
 const unsigned FreshCalls = 64; //Hook calls (one per worm a frame) after which the remembered turn worm is no longer trusted.
 
 //Raised when `nav` or `ai` changes in a way packs written for the old one cannot use.
-const unsigned ApiVersion = 5;
+const unsigned ApiVersion = 6;
 
 char LogPath[MAX_PATH] = "";
 bool bFaulted = false;     //The hook failed: it does nothing more until the next match.
@@ -204,6 +204,7 @@ bool ErrorsUnwind(lua_State* L) {
 int Open(lua_State* L) {
     MoveReset();
     WeaponsReset();
+    StatsReset();
     FrameWorm = nullptr;
     bFaulted = false;
     bStockCpuOff = false;
@@ -215,6 +216,7 @@ int Open(lua_State* L) {
     OpenWeapons(L);
     OpenShot(L);
     OpenRepro(L);
+    OpenStats(L);
     lua_setglobal(L, "ai");
     bRetreatLogged = false;
     Logf("match started: nav and ai added to the match's Lua");

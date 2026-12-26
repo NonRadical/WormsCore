@@ -46,19 +46,51 @@ end
 profile("sharp", nil, { foresight = 1, friendly_fire = 1, drums = true })
 profile("average", { aim = 0.02, power = 0.05, fuse = 1 }, { foresight = 1, friendly_fire = 1, drums = false })
 -- solver: nil for the full solve, "fast" for a few flights on a coarse grid, "guess" for one flight of a guess that ignores land and wind.
-profile("dim", { aim = 0.04, power = 0.1, fuse = 1 }, { foresight = 0, friendly_fire = 0, drums = false, solver = "fast" })
+-- flying: how well it handles the jet pack; nil flies as well as the pilot can.
+--   speed: share of the pilot's cruise speed, so the flight burns more fuel than its plan counts.
+--   fuel_hope: on `chance` percent of its turns it plans as if it had up to `most` percent more fuel than it has.
+--   steady_speed, steady_frames: sideways speed it calls hovering and the longest it waits for that before a drop; dynamite keeps the worm's speed.
+--   drop_off: pixels to either side its drop point may sit from over the target.
+--   blast_care: share of the blast radius its retreat spot keeps from the target.
+profile("dim", { aim = 0.04, power = 0.1, fuse = 1 }, { foresight = 0, friendly_fire = 0, drums = false, solver = "fast",
+    flying = { speed = 0.65, fuel_hope = { chance = 50, most = 40 }, steady_speed = 0.6, steady_frames = 25, drop_off = 22, blast_care = 0.7 } })
+
+-- What a turn's flights go by, drawn once a turn: speed, fuel_scale, steady_speed, steady_frames (nil = the action's own), drop_off (pixels, signed), blast_care.
+function M.flying(turn)
+    if turn.flying then return turn.flying end
+    local skill = M.mind(turn, "agi").traits.flying
+    local flying = { speed = 1, fuel_scale = 1, drop_off = 0, blast_care = 1 }
+    if skill then
+        flying.speed = skill.speed or 1
+        flying.steady_speed, flying.steady_frames = skill.steady_speed, skill.steady_frames
+        flying.blast_care = skill.blast_care or 1
+        if skill.drop_off then flying.drop_off = wa.random(-skill.drop_off, skill.drop_off) end
+        local hope = skill.fuel_hope
+        if hope and wa.random(1, 100) <= hope.chance then flying.fuel_scale = 1 + wa.random(1, hope.most) / 100 end
+    end
+    turn.flying = flying
+    return flying
+end
 
 M.order = { "sharp", "average", "dim" }
 
--- The profile of a worm: every worm is sharp unless the command line says otherwise.
+-- The profile of a worm for one skill ("int", the default, or "agi"): sharp unless the command line or its stats say otherwise.
+-- A worm with stats (ai.stats, from its team's roster) thinks at its best on that stat's share of its turns and is dim on the others.
 -- "wkprofile=<name>" gives all worms that one; "wkai=brain-error" makes them average, "wkai=brain-dim" dim; "wkai=brain-mixed" hands the three out by the worm's place in its team.
-function M.of(worm)
+function M.of(worm, skill)
     local forced = ai.arg("wkprofile")
     if forced and M[forced] and M[forced].rate_shot then return M[forced] end
     if ai.arg("wkai") == "brain-error" then return M.average end
-    if ai.arg("wkai") == "brain-dim" then return M.dim end
+    if ai.arg("wkai") == "brain-dim" or ai.arg("wkai") == "bomb-dim" then return M.dim end
     if ai.arg("wkai") == "brain-mixed" then return M[M.order[worm.id % 16 % 3 + 1]] end
+    local stats = ai.stats(worm)
+    if stats then return wa.random(1, 100) <= stats[skill or "int"] and M.sharp or M.dim end
     return M.sharp
+end
+
+-- The profile a turn uses for a skill: turn.profile for "int", turn.agile for "agi" (throws, melee, the jet pack).
+function M.mind(turn, skill)
+    return skill == "agi" and turn.agile or turn.profile or M.sharp
 end
 
 return M

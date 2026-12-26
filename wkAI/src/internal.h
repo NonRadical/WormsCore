@@ -27,6 +27,13 @@ template <class T> T& Field(BYTE* Object, DWORD Offset) {
 //Reads x and y from the table at Index (a worm or a plain position); false when they are missing.
 bool ToPosition(lua_State* L, int Index, int* X, int* Y);
 
+//A worm's stats from its team folder's roster (0 to 100 each); false when the worm has none.
+struct FWormStats { int Int, Str, Agi; };
+bool StatsOf(BYTE* Worm, FWormStats* Out);
+//Forgets the rosters, so the next match reads them again.
+void StatsReset();
+//Adds `stats` to the table on top of the stack (the `ai` table).
+void OpenStats(lua_State* L);
 //Registers the global table `nav`.
 void OpenNav(lua_State* L);
 //Adds `shot` to the table on top of the stack (the `ai` table).

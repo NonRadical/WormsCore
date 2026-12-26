@@ -286,10 +286,10 @@ int NavReach(lua_State* L) {
     //The time left on the turn clock; the scheme's whole turn time when the clock cannot be read or is not running.
     double Seconds = TurnSecondsLeft();
     if (Seconds <= 0) Seconds = -1;
-    bool bLethal = false;
+    bool bLethal = false, bSeconds = false;
     BYTE* Entity = WormById(ToWormId(L, 1));
     bool bChute = Entity && Game::Ammo(Entity, Game::WeaponParachute) != 0;
-    double Fuel = -1, Retreat = RetreatSeconds(true);
+    double Fuel = -1, FuelScale = 1, Retreat = RetreatSeconds(true);
     bool bDrop = false;
     int DropX = 0, DropY = 0;
     if (lua_istable(L, 2)) {
@@ -298,13 +298,20 @@ int NavReach(lua_State* L) {
         luaL_argcheck(L, bDrop || lua_isnil(L, -1), 2, "drop_at must be a position {x=, y=}");
         if (lua_getfield(L, 2, "retreat_seconds") == LUA_TNUMBER) Retreat = lua_tonumber(L, -1);
         lua_pop(L, 2);
-        if (lua_getfield(L, 2, "seconds") == LUA_TNUMBER) Seconds = lua_tonumber(L, -1);
+        if (lua_getfield(L, 2, "seconds") == LUA_TNUMBER) {
+            Seconds = lua_tonumber(L, -1);
+            bSeconds = true;
+        }
         lua_getfield(L, 2, "lethal_drops");
         bLethal = lua_toboolean(L, -1) != 0;
         if (lua_getfield(L, 2, "fuel") == LUA_TNUMBER) Fuel = lua_tonumber(L, -1);
         if (lua_getfield(L, 2, "parachute") == LUA_TBOOLEAN) bChute = lua_toboolean(L, -1) != 0;
-        lua_pop(L, 4);
+        if (lua_getfield(L, 2, "fuel_scale") == LUA_TNUMBER) FuelScale = std::max(0.0, lua_tonumber(L, -1));
+        lua_pop(L, 5);
     }
+    //Agility: a worm with stats plans with half the time at 0 and all of it at 100, unless the script names the time.
+    FWormStats Stats;
+    if (!bSeconds && Seconds > 0 && Entity && StatsOf(Entity, &Stats)) Seconds *= 0.5 + Stats.Agi / 200.0;
     FSnapshot* Snapshot = TakeSnapshot(L);
     FLuaReach* Reach = new (lua_newuserdatauv(L, sizeof(FLuaReach), 1)) FLuaReach;
     Reach->Snap = Snapshot;
@@ -320,6 +327,8 @@ int NavReach(lua_State* L) {
     Reach->RetreatSeconds = Retreat < 0 ? 0 : Retreat;
     Reach->Jet = Snapshot->Jet;
     if (Fuel >= 0) Reach->Jet.Fuel = static_cast<int>(Fuel * 65536);
+    //A worm that thinks it has more fuel than it does plans flights it cannot finish.
+    Reach->Jet.Fuel = static_cast<int>(Reach->Jet.Fuel * FuelScale);
     Reach->Ground = Nav::Reach(Reach->Map(), X, Y, Seconds, Reach->Drops);
     //Holds the two sets once they are asked for.
     lua_createtable(L, 0, 2);

@@ -5,6 +5,7 @@
 #include "game.h"
 #include "repro.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -70,6 +71,7 @@ struct FPilot {
     bool bLanding = false, bLinedUp = false;
     bool bUp = false; //The worm has been up at the first point's height: the take-off is over.
     bool bHoldAtGate = false; //Hover at the gate corner once there, until Release.
+    float Pace = 1; //Share of the cruise speed this pilot flies at: a slow one hovers more of its fuel away than the plan counts.
     bool bHolding = false;
     int Held = 0;
     float HoldX = 0, HoldY = 0;
@@ -140,7 +142,7 @@ struct FPilot {
     //How fast corner I of the path may be taken: the straighter the path goes on, the faster.
     float CornerSpeed(int I, int Last) const {
         if (I >= Last) return MinSpeed;
-        if (I <= 0) return Cruise;
+        if (I <= 0) return Cruise * Pace;
         float AX = Path[I][0] - Path[I - 1][0], AY = Path[I][1] - Path[I - 1][1], BX = Path[I + 1][0] - Path[I][0], BY = Path[I + 1][1] - Path[I][1];
         float LengthA = sqrtf(AX * AX + AY * AY), LengthB = sqrtf(BX * BX + BY * BY), Turn = LengthA > 0 && LengthB > 0 ? (AX * BX + AY * BY) / (LengthA * LengthB) : 1;
         float Speed = Turn > 0 ? FallSpeed * Turn * Turn * Turn * Turn : 0;
@@ -169,7 +171,7 @@ struct FPilot {
             if (I < Last) {
                 float DX = Path[I + 1][0] - Path[I][0], DY = Path[I + 1][1] - Path[I][1];
                 Length = sqrtf(DX * DX + DY * DY);
-                Across = Length > 0 ? DX / Length * Cruise : 0;
+                Across = Length > 0 ? DX / Length * Cruise * Pace : 0;
             }
             float Room = SideBraking * Distance / (Speed > 1 ? Speed : 1), Low = (Across < 0 ? Across : 0) - Room, High = (Across > 0 ? Across : 0) + Room;
             float Keep = WantVX > High ? High / WantVX : WantVX < Low ? Low / WantVX : 1;
@@ -289,7 +291,7 @@ struct FPilot {
                 float Speed = MinSpeed + SlowFrom * (Left > ToEnd ? Left : ToEnd);
                 float IntoCorner = SpeedAllowed(Leg, ToCorner, Last, CornerBraking);
                 Speed = Speed > IntoCorner ? IntoCorner : Speed;
-                Speed = Speed > Cruise ? Cruise : Speed;
+                Speed = Speed > Cruise * Pace ? Cruise * Pace : Speed;
                 if (Distance < 0.01f) Distance = 0.01f;
                 float WantVX = DX / Distance * Speed, WantVY = DY / Distance * Speed;
                 //Slow down as a whole when the sideways speed could not be turned in time for a corner ahead.
@@ -350,6 +352,7 @@ struct FMoveState {
     bool bReplan = true, bFreeJet = false;
     int WeaponBefore = 0; //What the worm had selected before a parachute drop.
     bool bHoldAtDrop = false; //Hover at the drop point until move:release().
+    float FlightPace = 1; //FPilot::Pace for this move's flights.
     int Within = DefaultWithin;
     double Reserve = 0;
     int Face = 0;      //-1 or +1: the side to face on arrival.
@@ -690,6 +693,7 @@ void FlightFrame(FMoveState* Move) {
         }
         Move->FuelStart = Field<int>(Worm, Game::WormFuel);
         Move->Pilot.Begin(Move->Plan.Flight);
+        Move->Pilot.Pace = Move->FlightPace;
         Move->Trail.clear();
         if (Move->Plan.bDrop) {
             Move->DropCorner = Move->Pilot.CornerAt(Move->Plan.DropX, Move->Plan.DropY);
@@ -806,7 +810,8 @@ FMoveState* NewMove(lua_State* L, int OptionsIndex) {
         else Move->bFaceAt = ToPosition(L, -1, &Move->FaceX, &FaceY);
         lua_getfield(L, OptionsIndex, "hold_at_drop");
         Move->bHoldAtDrop = lua_toboolean(L, -1) != 0;
-        lua_pop(L, 6);
+        if (lua_getfield(L, OptionsIndex, "flight_speed") == LUA_TNUMBER) Move->FlightPace = static_cast<float>(std::min(1.0, std::max(0.3, lua_tonumber(L, -1))));
+        lua_pop(L, 7);
         if (lua_getfield(L, OptionsIndex, "on_done") == LUA_TFUNCTION) lua_setiuservalue(L, -2, 1);
         else lua_pop(L, 1);
     }

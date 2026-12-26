@@ -4,6 +4,7 @@
 -- evaluate() is called once a frame until it returns a number, so one that has more to do than fits a frame returns nil and goes on at the next call.
 
 local pause = require("pause")
+local profiles = require("profiles")
 local scoring = require("scoring")
 
 local M = { name = "jetpack_attack" }
@@ -24,10 +25,10 @@ function M.usable(turn)
 end
 
 -- The reach through the lowest drop point over a target the worm can fly to; without one, why the last height tried failed.
-local function over(worm, target)
+local function over(worm, target, flying)
     local problem
     for _, up in ipairs(M.heights) do
-        local reach = nav.reach(worm, { drop_at = { x = math.floor(target.x), y = math.floor(target.y) - up } })
+        local reach = nav.reach(worm, { drop_at = { x = math.floor(target.x) + flying.drop_off, y = math.floor(target.y) - up }, fuel_scale = flying.fuel_scale })
         if reach.drop then return reach end
         problem = reach.drop_problem
     end
@@ -43,13 +44,14 @@ function M.evaluator(turn)
         local targets = {}
         for _, enemy in ipairs(turn.enemies) do targets[#targets + 1] = enemy end
         table.sort(targets, function(a, b) return scoring.distance(a, worm) < scoring.distance(b, worm) end)
+        local flying = profiles.flying(turn)
         local best
         local problems = {}
         for i = 1, math.min(#targets, M.max_targets) do
             local target = targets[i]
-            local reach, problem = over(worm, target)
+            local reach, problem = over(worm, target, flying)
             if reach then
-                local spot, score = scoring.best(reach.air:spots(8), turn.enemies, function(s) return scoring.distance(s, target) > scoring.blast_radius end)
+                local spot, score = scoring.best(reach.air:spots(8), turn.enemies, function(s) return scoring.distance(s, target) > scoring.blast_radius * flying.blast_care end)
                 if spot and (not best or score > best.spot_score) then best = { reach = reach, target = target, spot = spot, spot_score = score } end
                 if not spot then problems[#problems + 1] = "worm " .. target.id .. " no retreat spot in time" end
             else
@@ -79,7 +81,7 @@ function M.evaluator(turn)
                 -- Flying to the drop point.
                 approach = {
                     enter = function(t)
-                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0, hold_at_drop = true })
+                        plan.move = plan.reach.air:move_to(plan.spot, { free_jetpack = t.free_jetpack and t.worm:ammo("jet_pack") == 0, hold_at_drop = true, flight_speed = profiles.flying(t).speed })
                     end,
                     update = function(t)
                         if not plan.move.running then return failed(t) end
@@ -92,8 +94,9 @@ function M.evaluator(turn)
                     update = function(t)
                         if not plan.move.running then return failed(t) end
                         plan.hovered = plan.hovered + 1
-                        local still = math.abs(t.worm.vx) <= M.steady_speed
-                        if (still and plan.hovered >= plan.wait) or plan.hovered >= M.steady_frames or not plan.move.holding then
+                        local flying = profiles.flying(t)
+                        local still = math.abs(t.worm.vx) <= (flying.steady_speed or M.steady_speed)
+                        if (still and plan.hovered >= plan.wait) or plan.hovered >= (flying.steady_frames or M.steady_frames) or not plan.move.holding then
                             plan.drop_speed = t.worm.vx
                             return "drop"
                         end

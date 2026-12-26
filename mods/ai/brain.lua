@@ -54,7 +54,7 @@ function M.preference(worm, action)
         if action.name == M.homing_first then return 0.9 end
         return ({ magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84 })[action.name] or M.reposition[action.name] or 0
     end
-    if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1 })[action.name] or M.reposition[action.name] or 0 end
+    if ai.arg("wkai") == "brain-bomb" or ai.arg("wkai") == "bomb-dim" then return ({ jetpack_attack = 1 })[action.name] or M.reposition[action.name] or 0 end
     return M.preferences[action.name] or 0
 end
 
@@ -183,7 +183,7 @@ local base = {
 }
 
 -- The test modes let a worm fly without a jet pack in stock.
-local free_jetpack = ai.arg("wkai") == "brain-free" or ai.arg("wkai") == "brain-bomb"
+local free_jetpack = ai.arg("wkai") == "brain-free" or ai.arg("wkai") == "brain-bomb" or ai.arg("wkai") == "bomb-dim"
 
 function M.on_turn(worm)
     -- A turn the game ended before the machine got to finish still gets its line.
@@ -197,8 +197,9 @@ function M.on_turn(worm)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
-    turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel", profile = profiles.of(worm) }
-    say(string.format("turn %d: worm %d is %s", count, worm.id, turn.profile.name))
+    turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel", profile = profiles.of(worm), agile = profiles.of(worm, "agi") }
+    local stats = ai.stats(worm)
+    say(string.format("turn %d: worm %d is %s, %s with its hands%s", count, worm.id, turn.profile.name, turn.agile.name, stats and string.format(" (int %d, str %d, agi %d)", stats.int, stats.str, stats.agi) or ""))
     -- In a test launch every worm has a parachute, so that routes with parachute drops are planned and seen.
     if ai.arg("wktest") and worm:ammo("parachute") == 0 then
         worm:ammo("parachute", { set = 1 })
@@ -210,6 +211,8 @@ function M.on_turn(worm)
         for _, name in ipairs(names) do worm:ammo(name, { set = 1 }) end
         M.homing_first = names[(count - 1) % #names + 1]
     end
+    -- The bombing run's tests keep dynamite in stock, so a long match does not end in turns with nothing to drop.
+    if (ai.arg("wkai") == "brain-bomb" or ai.arg("wkai") == "bomb-dim") and worm:ammo("dynamite") == 0 then worm:ammo("dynamite", { set = 1 }) end
     if ai.arg("wkai") == "brain-bullet" then
         worm:ammo("magic_bullet", { set = 1 })
         worm:ammo("homing_missile", { set = 0 })
