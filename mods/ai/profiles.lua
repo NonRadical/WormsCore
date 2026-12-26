@@ -82,6 +82,9 @@ function M.of(worm, skill)
     if forced and M[forced] and M[forced].rate_shot then return M[forced] end
     if ai.arg("wkai") == "brain-error" then return M.average end
     if ai.arg("wkai") == "brain-dim" or ai.arg("wkai") == "bomb-dim" then return M.dim end
+    -- One team dim against one sharp: "dim-vs-sharp" makes team 1 the dim one, "sharp-vs-dim" team 2.
+    local dim_team = ai.arg("wkai") == "dim-vs-sharp" and 1 or ai.arg("wkai") == "sharp-vs-dim" and 2 or nil
+    if dim_team then return math.floor(worm.id / 16) == dim_team and M.dim or M.sharp end
     if ai.arg("wkai") == "brain-mixed" then return M[M.order[worm.id % 16 % 3 + 1]] end
     local stats = ai.stats(worm)
     if stats then return wa.random(1, 100) <= stats[skill or "int"] and M.sharp or M.dim end
