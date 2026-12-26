@@ -173,9 +173,11 @@ bool TakeCommand(const DWORD* Command, const FTag& Tag, const long* View) {
         long long ScreenY = (AnchorY - View[1]) * Frame.WindowH / Frame.LogicalH + OffsetY;
         //Bitmap at 4, width at 7, height at 8, flags at 9.
         const DWORD Made[10] = {static_cast<DWORD>(CmdScreenBitmap), Command[1], static_cast<DWORD>(WholePixels(ScreenX)), static_cast<DWORD>(WholePixels(ScreenY)), Command[7], Command[8], Command[9], Command[10], Command[11], Command[12]};
-        //A worm's health and jet pack fuel go to the turn UI's plates and WA's own boxes are not drawn.
+        //A worm's name, health and jet pack fuel go to the turn UI's plates and WA's own boxes are not drawn.
         char Text[0x100];
         BYTE Color = 0;
+        if (Tag.Site == NameSite && TurnOn() && FontRead(Made, Text, &Color)
+            && TurnName(Tag.Entity, Frame.WindowW / 2 + static_cast<float>(static_cast<long>(Made[2]) >> 16), Frame.WindowH / 2 + static_cast<float>(static_cast<long>(Made[3]) >> 16), Text, Color)) return true;
         if (Tag.Site == FuelSite && TurnOn() && FontRead(Made, Text, &Color)
             && TurnFuel(Frame.WindowW / 2 + static_cast<float>(static_cast<long>(Made[2]) >> 16), Frame.WindowH / 2 + static_cast<float>(static_cast<long>(Made[3]) >> 16), Text, Color)) return true;
         if (Tag.Site == HealthSite && TurnOn() && FontRead(Made, Text, &Color)

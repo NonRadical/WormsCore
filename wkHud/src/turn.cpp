@@ -15,6 +15,7 @@ namespace {
 const DWORD SessionAddress = 0x7A0884, PaletteAddress = 0x8AC8C8;
 const DWORD SessionRuntimeOffset = 0xA0, RuntimeRootOffset = 0x8, RuntimeWorldOffset = 0x488;
 const DWORD RootTurnMsOffset = 0x18C, RootRetreatMsOffset = 0x178; //Milliseconds left of the turn, and of the retreat once a weapon use starts it.
+const DWORD WormTurnOffset = 0x104; //Not 0 in the worm whose turn it is.
 const DWORD WorldFrameOffset = 0x5CC; //Frames of the match so far, the count WA's own clock shows.
 const int FramesPerSecond = 50;
 
@@ -30,15 +31,17 @@ const float RingRadius = 10, RingThickness = 5.5f;
 const int RingSteps = 48;
 const DWORD RingBackColor = 0x38FFFFFF;
 const int LowSeconds = 5; //The turn timer turns red from here down.
-const float BarPlateW = 72, BarPlateH = 17; //Health plate over a worm, the size of WA's label.
+const float BarPlateH = 17, BarWidth = 34; //Health plate over a worm: the height of WA's label, and the bar's own length.
 const float BarPad = 5, BarGap = 4, BarHeight = 5, BarBorder = 1;
 const float BarBorderShade = 0.55f, BarBackShade = 0.25f;
-const int BarDigits = 3;
 const float FuelPlateH = 21, FuelPad = 5, FuelGap = 5; //Jet pack fuel plate over the flying worm.
 const float FuelRingRadius = 6.5f, FuelRingThickness = 4;
 const int FullHealth = 100; //A bar is full at this health, or at the most the worm has had when that is more.
 
-struct FBar { float X, Y; int Health, Most; BYTE Color; };
+const float NamePlateH = 17, NamePad = 7; //Name plate over a worm, the height of WA's label.
+
+//One worm's labels this frame: its name plate and its health plate.
+struct FBar { BYTE* Entity; bool bName, bHealth; float NameX, NameY, X, Y; int Health, Most; BYTE NameColor, Color; char Name[64]; };
 const int MaxBars = 64;
 FBar Bars[MaxBars];
 int BarCount = 0;
@@ -144,21 +147,40 @@ int& MostOf(BYTE* Entity) {
     return Mosts[MostCount++].Health;
 }
 
-void DrawBars(IDirect3DDevice9* Device) {
-    const PALETTEENTRY* Palette = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta);
-    float Cell = CellWidth(BarPlateH);
-    for (int I = 0; I < BarCount; ++I) {
-        const FBar& B = Bars[I];
-        const PALETTEENTRY& P = Palette[B.Color];
-        DWORD Color = 0xFF000000 | (P.peRed << 16) | (P.peGreen << 8) | P.peBlue;
-        float X = static_cast<float>(static_cast<int>(B.X - BarPlateW / 2)), Y = static_cast<float>(static_cast<int>(B.Y - BarPlateH / 2));
-        FontRound(Device, X, Y, BarPlateW, BarPlateH, Corner, Shade(Color, BarBorderShade));
-        FontRound(Device, X + BarBorder, Y + BarBorder, BarPlateW - 2 * BarBorder, BarPlateH - 2 * BarBorder, Corner - BarBorder, PlateColor);
-        //The number sits against the bar, so short numbers do not leave a hole between them.
+FBar* BarOf(BYTE* Entity) {
+    for (int I = 0; I < BarCount; ++I)
+        if (Bars[I].Entity == Entity) return &Bars[I];
+    if (BarCount >= MaxBars) return nullptr;
+    Bars[BarCount] = {};
+    Bars[BarCount].Entity = Entity;
+    return &Bars[BarCount++];
+}
+
+DWORD PaletteColor(BYTE Index) {
+    const PALETTEENTRY& P = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta)[Index];
+    return 0xFF000000 | (P.peRed << 16) | (P.peGreen << 8) | P.peBlue;
+}
+
+void DrawBar(IDirect3DDevice9* Device, const FBar& B, float Cell) {
+    if (B.bName) {
+        DWORD Color = PaletteColor(B.NameColor);
+        float W = static_cast<float>(static_cast<int>(FontWidth(B.Name, NamePlateH) + 2 * NamePad + 0.5f));
+        float X = static_cast<float>(static_cast<int>(B.NameX - W / 2)), Y = static_cast<float>(static_cast<int>(B.NameY - NamePlateH / 2));
+        FontRound(Device, X, Y, W, NamePlateH, Corner, Shade(Color, BarBorderShade));
+        FontRound(Device, X + BarBorder, Y + BarBorder, W - 2 * BarBorder, NamePlateH - 2 * BarBorder, Corner - BarBorder, PlateColor);
+        FontLine(Device, B.Name, X, Y, W, NamePlateH, Color);
+    }
+    if (B.bHealth) {
+        DWORD Color = PaletteColor(B.Color);
+        //The number takes the room of its own digits, so the plate is as wide as the health needs.
         char Text[16];
-        sprintf_s(Text, "%*d", BarDigits, B.Health);
+        sprintf_s(Text, "%d", B.Health);
+        float Digits = MonoWidth(Text, Cell), W = BarPad + Digits + BarGap + BarWidth + BarPad;
+        float X = static_cast<float>(static_cast<int>(B.X - W / 2)), Y = static_cast<float>(static_cast<int>(B.Y - BarPlateH / 2));
+        FontRound(Device, X, Y, W, BarPlateH, Corner, Shade(Color, BarBorderShade));
+        FontRound(Device, X + BarBorder, Y + BarBorder, W - 2 * BarBorder, BarPlateH - 2 * BarBorder, Corner - BarBorder, PlateColor);
         Mono(Device, Text, X + BarPad, Y, BarPlateH, Cell, Color);
-        float BarX = X + BarPad + BarDigits * Cell + BarGap, BarW = X + BarPlateW - BarPad - BarX;
+        float BarX = X + BarPad + Digits + BarGap, BarW = BarWidth;
         float BarY = static_cast<float>(static_cast<int>(Y + (BarPlateH - BarHeight) / 2));
         float Share = B.Most > 0 ? static_cast<float>(B.Health) / B.Most : 0;
         Share = Share < 0 ? 0 : Share > 1 ? 1 : Share;
@@ -167,6 +189,19 @@ void DrawBars(IDirect3DDevice9* Device) {
         FontFill(Device, BarX, BarY, BarW, BarHeight, Shade(Color, BarBackShade));
         if (Filled > 0) FontFill(Device, BarX, BarY, Filled, BarHeight, Color);
     }
+}
+
+bool HasTurn(const FBar& B) {
+    return Field<int>(B.Entity, WormTurnOffset) != 0;
+}
+
+//The labels of the worm whose turn it is go on top of everyone else's.
+void DrawBars(IDirect3DDevice9* Device) {
+    float Cell = CellWidth(BarPlateH);
+    for (int I = 0; I < BarCount; ++I)
+        if (!HasTurn(Bars[I])) DrawBar(Device, Bars[I], Cell);
+    for (int I = 0; I < BarCount; ++I)
+        if (HasTurn(Bars[I])) DrawBar(Device, Bars[I], Cell);
 }
 
 void DrawFuel(IDirect3DDevice9* Device) {
@@ -244,6 +279,20 @@ void TurnBeginFrame() {
     Fuel.bShown = false;
 }
 
+bool TurnName(BYTE* Entity, float X, float Y, const char* Text, BYTE Color) {
+    if (!TurnOn() || !Entity || strlen(Text) >= sizeof(Bars[0].Name)) return false;
+    //A worm without a name gets no plate, and WA's empty box is not drawn either.
+    if (!Text[0]) return true;
+    FBar* B = BarOf(Entity);
+    if (!B) return false;
+    B->bName = true;
+    B->NameX = X;
+    B->NameY = Y;
+    B->NameColor = Color;
+    strcpy_s(B->Name, Text);
+    return true;
+}
+
 bool TurnFuel(float X, float Y, const char* Text, BYTE Color) {
     if (!TurnOn() || !Text[0]) return false;
     for (const char* C = Text; *C; ++C)
@@ -255,7 +304,7 @@ bool TurnFuel(float X, float Y, const char* Text, BYTE Color) {
 }
 
 bool TurnHealth(BYTE* Entity, float X, float Y, const char* Text, BYTE Color) {
-    if (!TurnOn() || !Entity || BarCount >= MaxBars) return false;
+    if (!TurnOn() || !Entity) return false;
     //Anything but a plain number (WA also shows other things in this label) stays WA's.
     if (!Text[0]) return false;
     for (const char* C = Text; *C; ++C)
@@ -263,7 +312,14 @@ bool TurnHealth(BYTE* Entity, float X, float Y, const char* Text, BYTE Color) {
     int Health = atoi(Text);
     int& Most = MostOf(Entity);
     if (Health > Most) Most = Health;
-    Bars[BarCount++] = {X, Y, Health, Most, Color};
+    FBar* B = BarOf(Entity);
+    if (!B) return false;
+    B->bHealth = true;
+    B->X = X;
+    B->Y = Y;
+    B->Health = Health;
+    B->Most = Most;
+    B->Color = Color;
     return true;
 }
 

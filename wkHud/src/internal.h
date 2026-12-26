@@ -68,6 +68,7 @@ bool TurnOn();
 bool TurnVisible();
 void TurnBeginFrame();
 //A worm's health label at a window position (the label's middle); false leaves the label to WA.
+bool TurnName(BYTE* Entity, float X, float Y, const char* Text, BYTE Color);
 bool TurnFuel(float X, float Y, const char* Text, BYTE Color);
 bool TurnHealth(BYTE* Entity, float X, float Y, const char* Text, BYTE Color);
 void TurnDraw(IDirect3DDevice9* Device, int WindowW, int WindowH);
