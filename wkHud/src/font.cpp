@@ -4,6 +4,7 @@
 //The atlas is the file wkHud.font beside WA.exe, written by gen_font.py; without it WA's font stays.
 #include "internal.h"
 #include <d3d9.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,46 @@ const int MaxGlyphs = 2048;
 FVertex* Vertices = nullptr;
 IDirect3DTexture9* Atlas = nullptr;
 bool bAtlasFailed = false;
+int Batched = 0; //Vertices waiting in Vertices for one draw call.
+float WhiteU = 0, WhiteV = 0; //A fully covered atlas texel, which plain shapes sample so they share the text's draw call.
+
+//Find a texel whose neighbours are all covered too, or make one in empty space.
+bool FindWhite() {
+    for (int Want = 255; Want >= 0; Want -= 255)
+        for (int Y = 1; Y + 1 < Font.AtlasH; ++Y)
+            for (int X = 1; X + 1 < Font.AtlasW; ++X) {
+                bool bAll = true;
+                for (int Dy = -1; Dy <= 1 && bAll; ++Dy)
+                    for (int Dx = -1; Dx <= 1 && bAll; ++Dx) bAll = Font.Coverage[(Y + Dy) * Font.AtlasW + X + Dx] == Want;
+                if (!bAll) continue;
+                //An empty block must also be clear of every glyph's box.
+                if (Want == 0) {
+                    bool bFree = true;
+                    for (const FGlyph& G : Font.Glyphs)
+                        if (G.bPresent && X + 1 >= G.X && X - 1 < G.X + G.W && Y + 1 >= G.Y && Y - 1 < G.Y + G.H) bFree = false;
+                    if (!bFree) continue;
+                    for (int Dy = -1; Dy <= 1; ++Dy)
+                        for (int Dx = -1; Dx <= 1; ++Dx) Font.Coverage[(Y + Dy) * Font.AtlasW + X + Dx] = 255;
+                }
+                WhiteU = (X + 0.5f) / Font.AtlasW;
+                WhiteV = (Y + 0.5f) / Font.AtlasH;
+                return true;
+            }
+    return false;
+}
+
+void Flush(IDirect3DDevice9* Device) {
+    if (Batched > 0) Device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, Batched / 3, Vertices, sizeof(FVertex));
+    Batched = 0;
+}
+
+//Room for Count more vertices in the batch.
+FVertex* Room(IDirect3DDevice9* Device, int Count) {
+    if (Batched + Count > MaxGlyphs * 6) Flush(Device);
+    FVertex* At = Vertices + Batched;
+    Batched += Count;
+    return At;
+}
 
 template <class T> T& Field(void* Base, DWORD Offset) {
     return *reinterpret_cast<T*>(static_cast<BYTE*>(Base) + Offset);
@@ -102,7 +143,7 @@ bool LoadFont(const char* Path) {
     Font.Ascent = Header.Ascent;
     Font.Descent = Header.Descent;
     Font.Cap = Header.Cap;
-    return true;
+    return FindWhite();
 }
 
 //The atlas as a white texture with the coverage as alpha, with its scaled-down copies.
@@ -370,14 +411,63 @@ float FontWidth(const char* Text, float BoxH) {
 }
 
 void FontFill(IDirect3DDevice9* Device, float X, float Y, float W, float H, DWORD Color) {
-    const FVertex Quad[4] = {
-        {X - 0.5f, Y - 0.5f, 0, 1, Color, 0, 0}, {X + W - 0.5f, Y - 0.5f, 0, 1, Color, 0, 0},
-        {X - 0.5f, Y + H - 0.5f, 0, 1, Color, 0, 0}, {X + W - 0.5f, Y + H - 0.5f, 0, 1, Color, 0, 0},
-    };
-    //With no texture the stage's texture argument is opaque white, so the colour is drawn as it is.
-    Device->SetTexture(0, nullptr);
-    Device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, Quad, sizeof(FVertex));
-    Device->SetTexture(0, Atlas);
+    FVertex* V = Room(Device, 6);
+    V[0] = {X - 0.5f, Y - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+    V[1] = {X + W - 0.5f, Y - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+    V[2] = {X - 0.5f, Y + H - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+    V[3] = V[2];
+    V[4] = V[1];
+    V[5] = {X + W - 0.5f, Y + H - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+}
+
+void FontRound(IDirect3DDevice9* Device, float X, float Y, float W, float H, float Radius, DWORD Color) {
+    const int Steps = 5, Count = 4 * (Steps + 1);
+    const float Soft = 0.5f;
+    if (Radius > W / 2) Radius = W / 2;
+    if (Radius > H / 2) Radius = H / 2;
+    if (W <= 0 || H <= 0) return;
+    if (Radius < 1) return FontFill(Device, X, Y, W, H, Color);
+    //The outline, clockwise from the top left corner's arc, as a full strength line and a see-through one a pixel further out.
+    float In[Count][2], Out[Count][2];
+    const float CornerX[4] = {X + Radius, X + W - Radius, X + W - Radius, X + Radius}, CornerY[4] = {Y + Radius, Y + Radius, Y + H - Radius, Y + H - Radius};
+    for (int Corner = 0; Corner < 4; ++Corner)
+        for (int I = 0; I <= Steps; ++I) {
+            float Angle = 3.14159265f + 1.57079633f * (Corner + static_cast<float>(I) / Steps);
+            float C = cosf(Angle), S = sinf(Angle);
+            int At = Corner * (Steps + 1) + I;
+            In[At][0] = CornerX[Corner] + C * (Radius - Soft);
+            In[At][1] = CornerY[Corner] + S * (Radius - Soft);
+            Out[At][0] = CornerX[Corner] + C * (Radius + Soft);
+            Out[At][1] = CornerY[Corner] + S * (Radius + Soft);
+        }
+    const DWORD Clear = Color & 0x00FFFFFF;
+    const float MidX = X + W / 2, MidY = Y + H / 2;
+    FVertex* V = Room(Device, Count * 9);
+    for (int I = 0; I < Count; ++I, V += 9) {
+        int J = (I + 1) % Count;
+        const FVertex A = {In[I][0] - 0.5f, In[I][1] - 0.5f, 0, 1, Color, WhiteU, WhiteV}, B = {In[J][0] - 0.5f, In[J][1] - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+        const FVertex OuterA = {Out[I][0] - 0.5f, Out[I][1] - 0.5f, 0, 1, Clear, WhiteU, WhiteV}, OuterB = {Out[J][0] - 0.5f, Out[J][1] - 0.5f, 0, 1, Clear, WhiteU, WhiteV};
+        V[0] = {MidX - 0.5f, MidY - 0.5f, 0, 1, Color, WhiteU, WhiteV};
+        V[1] = A;
+        V[2] = B;
+        V[3] = A;
+        V[4] = OuterA;
+        V[5] = B;
+        V[6] = B;
+        V[7] = OuterA;
+        V[8] = OuterB;
+    }
+}
+
+void FontFlush(IDirect3DDevice9* Device) {
+    Flush(Device);
+}
+
+void FontShape(IDirect3DDevice9* Device, const FShapePoint* Points, int Triangles) {
+    int Count = Triangles * 3;
+    if (Count <= 0 || Count > MaxGlyphs * 6) return;
+    FVertex* V = Room(Device, Count);
+    for (int I = 0; I < Count; ++I) V[I] = {Points[I].X - 0.5f, Points[I].Y - 0.5f, 0, 1, Points[I].Color, WhiteU, WhiteV};
 }
 
 void FontLine(IDirect3DDevice9* Device, const char* Text, float X, float Y, float W, float H, DWORD Color) {
@@ -388,8 +478,11 @@ void FontLine(IDirect3DDevice9* Device, const char* Text, float X, float Y, floa
     Item.H = H;
     Item.bFramed = true;
     strcpy_s(Item.Text, Text);
-    int Glyphs = AddText(Item, Vertices, MaxGlyphs, Color);
-    if (Glyphs > 0) Device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, Glyphs * 2, Vertices, sizeof(FVertex));
+    int Length = static_cast<int>(strlen(Text));
+    if (Length == 0 || Length > MaxGlyphs) return;
+    FVertex* V = Room(Device, Length * 6);
+    //Hand back the room the string did not need (spaces).
+    Batched -= (Length - AddText(Item, V, Length, Color)) * 6;
 }
 
 bool FontBegin(IDirect3DDevice9* Device) {
@@ -427,11 +520,14 @@ bool FontBegin(IDirect3DDevice9* Device) {
     Device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     Device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
     Device->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+    //With clipping on Direct3D clips every vertex on the CPU, which cost most of a millisecond a frame.
+    Device->SetRenderState(D3DRS_CLIPPING, FALSE);
     return true;
 }
 
 void FontDraw(IDirect3DDevice9* Device) {
     if (ItemCount == 0 || !FontBegin(Device)) return;
+    Flush(Device);
     const PALETTEENTRY* Palette = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta);
     for (int I = 0; I < ItemCount; ++I) {
         const FItem& Item = Items[I];

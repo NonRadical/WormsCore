@@ -16,6 +16,7 @@ const float Left = 8, Top = 8;
 const float EntryHeight = 21, EntryGap = 3;
 const float SidePad = 7; //Room between the box's side and its text.
 const float Border = 1;
+const float Corner = 4; //Radius of the box's corners.
 //Timing, in milliseconds.
 const double LifeMs = 5000; //How long a line stays before it leaves.
 const double SlideMs = 280; //Length of the slide in and of the slide out.
@@ -151,8 +152,8 @@ void FeedDraw(IDirect3DDevice9* Device, int WindowW, int WindowH) {
         float Y = static_cast<float>(static_cast<int>(E.Y + 0.5f));
         const PALETTEENTRY& P = Palette[E.Color];
         DWORD Color = 0xFF000000 | (P.peRed << 16) | (P.peGreen << 8) | P.peBlue;
-        FontFill(Device, X, Y, W, EntryHeight, Shade(Color, BorderShade));
-        FontFill(Device, X + Border, Y + Border, W - 2 * Border, EntryHeight - 2 * Border, FillColor);
+        FontRound(Device, X, Y, W, EntryHeight, Corner, Shade(Color, BorderShade));
+        FontRound(Device, X + Border, Y + Border, W - 2 * Border, EntryHeight - 2 * Border, Corner - Border, FillColor);
         FontLine(Device, E.Text, X, Y, W, EntryHeight, Color);
     }
 }

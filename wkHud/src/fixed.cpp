@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "../../common/settings.h"
 #include <d3d9.h>
+#include <emmintrin.h>
 #include <cstdlib>
 #include <cstring>
 #include "../../wkZoom/src/wkZoom.h"
@@ -35,8 +36,11 @@ const int CmdScreenBitmapBytes = 0x28, CmdScreenSpriteBytes = 0x18;
 
 const BYTE KeyIndex = 0xFD; //Palette index standing for "nothing drawn here" in the HUD copy.
 const long LabelClearance = 20; //Pixels a label moves away from its entity per unit of zoom.
+const long NameRest = 42, HealthRest = 25; //Pixels a worm's name and health sit above it when it is not its turn.
+const long TurnLift = 12; //Pixels more the labels of the worm with the turn are lifted.
+int NameSite = -1, HealthSite = -1, FuelSite = -1;
 
-struct FTag { BYTE Fix; long EntityX, EntityY; BYTE Feed; };
+struct FTag { BYTE Fix; short Site; long EntityX, EntityY; BYTE* Entity; };
 FTag Tags[QueueMax] = {};
 bool bTagsUsed = false;
 int CallStart[512] = {};
@@ -50,6 +54,21 @@ BYTE* OwnQueue = nullptr;
 BYTE* HudPixels = nullptr; //The HUD at window size, one palette index per pixel.
 int HudW = 0, HudH = 0, HudCapacity = 0;
 bool bHudValid = false;
+//Per row of the HUD copy: whether it holds anything, and whether the texture's copy of it is out of date.
+const int MaxRows = 8192;
+bool RowUsed[MaxRows], RowDirty[MaxRows];
+int RowsW = 0, RowsH = 0;
+
+//True when every pixel of the row is the see-through index.
+bool AllKey(const BYTE* Row, int W) {
+    const __m128i Key = _mm_set1_epi8(static_cast<char>(KeyIndex));
+    int X = 0;
+    for (; X + 16 <= W; X += 16)
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(Row + X)), Key)) != 0xFFFF) return false;
+    for (; X < W; ++X)
+        if (Row[X] != KeyIndex) return false;
+    return true;
+}
 
 IDirect3DTexture9* HudTexture = nullptr;
 IDirect3DTexture9* PaletteTexture = nullptr;
@@ -119,8 +138,9 @@ bool TakeCommand(const DWORD* Command, const FTag& Tag, const long* View) {
         //An announcement goes to the feed and WA's own box is not drawn.
         char Text[0x100];
         BYTE Color = 0;
-        if (Tag.Feed && Command[0] == CmdScreenBitmap && FontRead(Command, Text, &Color)) {
-            FeedNote(Tag.Feed, Text, Color);
+        int Feed = FeedSource(Tag.Site);
+        if (Feed && Command[0] == CmdScreenBitmap && FontRead(Command, Text, &Color)) {
+            FeedNote(Feed, Text, Color);
             return true;
         }
         int Bytes = Command[0] == CmdScreenBitmap ? CmdScreenBitmapBytes : CmdScreenSpriteBytes;
@@ -135,8 +155,6 @@ bool TakeCommand(const DWORD* Command, const FTag& Tag, const long* View) {
         return true;
     }
     if (Command[0] == CmdWorldBitmap && (Fix == FixWorld || Fix == FixEntity)) {
-        DWORD* Out = AddCommand(CmdScreenBitmapBytes);
-        if (!Out) return false;
         long long X = static_cast<long>(Command[3]), Y = static_cast<long>(Command[4]);
         long long AnchorX = X, AnchorY = Y, OffsetX = 0, OffsetY = 0;
         if (Fix == FixEntity) {
@@ -145,21 +163,26 @@ bool TakeCommand(const DWORD* Command, const FTag& Tag, const long* View) {
             AnchorY = Tag.EntityY;
             OffsetX = X - AnchorX;
             OffsetY = Y - AnchorY;
+            //WA floats the labels of the worm with the turn up the screen; ours only lift a little.
+            long long Rest = (Tag.Site == NameSite ? NameRest : Tag.Site == HealthSite ? HealthRest : 0) * 0x10000LL;
+            if (Rest && TurnOn() && OffsetY < -Rest - TurnLift * 0x10000LL) OffsetY = -Rest - TurnLift * 0x10000LL;
             long long Spread = static_cast<long long>(LabelClearance) * 0x10000 * (Frame.WindowW - Frame.LogicalW) / Frame.LogicalW;
             OffsetY += OffsetY < 0 ? -Spread : Spread;
         }
         long long ScreenX = (AnchorX - View[0]) * Frame.WindowW / Frame.LogicalW + OffsetX;
         long long ScreenY = (AnchorY - View[1]) * Frame.WindowH / Frame.LogicalH + OffsetY;
-        Out[0] = CmdScreenBitmap;
-        Out[1] = Command[1];
-        Out[2] = WholePixels(ScreenX);
-        Out[3] = WholePixels(ScreenY);
-        Out[4] = Command[7]; //Bitmap.
-        Out[5] = Command[8];
-        Out[6] = Command[9];
-        Out[7] = Command[10]; //Width.
-        Out[8] = Command[11]; //Height.
-        Out[9] = Command[12]; //Flags.
+        //Bitmap at 4, width at 7, height at 8, flags at 9.
+        const DWORD Made[10] = {static_cast<DWORD>(CmdScreenBitmap), Command[1], static_cast<DWORD>(WholePixels(ScreenX)), static_cast<DWORD>(WholePixels(ScreenY)), Command[7], Command[8], Command[9], Command[10], Command[11], Command[12]};
+        //A worm's health and jet pack fuel go to the turn UI's plates and WA's own boxes are not drawn.
+        char Text[0x100];
+        BYTE Color = 0;
+        if (Tag.Site == FuelSite && TurnOn() && FontRead(Made, Text, &Color)
+            && TurnFuel(Frame.WindowW / 2 + static_cast<float>(static_cast<long>(Made[2]) >> 16), Frame.WindowH / 2 + static_cast<float>(static_cast<long>(Made[3]) >> 16), Text, Color)) return true;
+        if (Tag.Site == HealthSite && TurnOn() && FontRead(Made, Text, &Color)
+            && TurnHealth(Tag.Entity, Frame.WindowW / 2 + static_cast<float>(static_cast<long>(Made[2]) >> 16), Frame.WindowH / 2 + static_cast<float>(static_cast<long>(Made[3]) >> 16), Text, Color)) return true;
+        DWORD* Out = AddCommand(CmdScreenBitmapBytes);
+        if (!Out) return false;
+        memcpy(Out, Made, sizeof(Made));
         FontTake(Out, Frame.WindowW, Frame.WindowH);
         return true;
     }
@@ -241,12 +264,21 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
         if (FAILED(Hr = Device->CreateStateBlock(D3DSBT_ALL, &SavedState))) return ReportOnce("creating the state block", Hr);
         TextureW = HudW;
         TextureH = HudH;
+        memset(RowDirty, 1, sizeof(RowDirty));
     }
     D3DLOCKED_RECT Lock = {};
-    if (FAILED(Hr = HudTexture->LockRect(0, &Lock, nullptr, 0))) return ReportOnce("locking the HUD texture", Hr);
-    for (int Y = 0; Y < HudH; ++Y)
-        memcpy(static_cast<BYTE*>(Lock.pBits) + Y * Lock.Pitch, HudPixels + Y * HudW, HudW);
-    HudTexture->UnlockRect(0);
+    //Only the rows that changed go to the texture, a run of them at a time.
+    for (int Y = 0; Y < HudH;) {
+        if (!RowDirty[Y]) { ++Y; continue; }
+        int End = Y;
+        while (End < HudH && RowDirty[End]) RowDirty[End++] = false;
+        const RECT Rows = {0, Y, HudW, End};
+        if (FAILED(Hr = HudTexture->LockRect(0, &Lock, &Rows, 0))) return ReportOnce("locking the HUD texture", Hr);
+        for (int Row = Y; Row < End; ++Row)
+            memcpy(static_cast<BYTE*>(Lock.pBits) + (Row - Y) * Lock.Pitch, HudPixels + Row * HudW, HudW);
+        HudTexture->UnlockRect(0);
+        Y = End;
+    }
     if (FAILED(Hr = PaletteTexture->LockRect(0, &Lock, nullptr, 0))) return ReportOnce("locking the palette texture", Hr);
     const PALETTEENTRY* Palette = reinterpret_cast<const PALETTEENTRY*>(PaletteAddress + Delta);
     DWORD* Texels = static_cast<DWORD*>(Lock.pBits);
@@ -280,6 +312,7 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
             Device->SetSamplerState(Stage, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
         }
         Device->SetRenderState(D3DRS_ZENABLE, FALSE);
+        Device->SetRenderState(D3DRS_CLIPPING, FALSE);
         Device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
         Device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
         Device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
@@ -291,6 +324,8 @@ void DrawOverlay(IDirect3DDevice9* Device, IDirect3DSurface9* Target) {
         Hr = Device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, Quad, sizeof(FVertex));
         FontDraw(Device);
         FeedDraw(Device, HudW, HudH);
+        TurnDraw(Device, HudW, HudH);
+        FontFlush(Device);
         Device->EndScene();
     }
     SavedState->Apply();
@@ -311,11 +346,11 @@ void __cdecl Overlay(EWkZoomEvent Event, IDirect3DDevice9* Device, IDirect3DSurf
 }
 
 //Remember where the command a site is about to queue will land.
-void TagNext(BYTE* Queue, int Fix, long EntityX, long EntityY, int Feed = 0) {
+void TagNext(BYTE* Queue, int Fix, int Site, long EntityX = 0, long EntityY = 0, BYTE* Entity = nullptr) {
     if (!Queue) return;
     int Count = Field<int>(Queue, QueueCountOffset);
     if (Count < 0 || Count >= QueueMax) return;
-    Tags[Count] = {static_cast<BYTE>(Fix), EntityX, EntityY, static_cast<BYTE>(Feed)};
+    Tags[Count] = {static_cast<BYTE>(Fix), static_cast<short>(Site), EntityX, EntityY, Entity};
     bTagsUsed = true;
 }
 }
@@ -329,9 +364,9 @@ void FixedTag(int Index, FWkHudRegs* Regs, DWORD* Args) {
     } else if (Site.Kind == EWkHudKind::EntityBitmap) {
         BYTE* Entity = reinterpret_cast<BYTE*>(Args[0]);
         BYTE* World = Entity ? Field<BYTE*>(Entity, EntityWorldOffset) : nullptr;
-        if (World) TagNext(Field<BYTE*>(World, WorldQueueOffset), Site.Fix, Field<long>(Entity, EntityXOffset), Field<long>(Entity, EntityYOffset));
+        if (World) TagNext(Field<BYTE*>(World, WorldQueueOffset), Site.Fix, Index, Field<long>(Entity, EntityXOffset), Field<long>(Entity, EntityYOffset), Entity);
     } else if (Site.Kind == EWkHudKind::ScreenBitmap || Site.Kind == EWkHudKind::ScreenSprite || Site.Kind == EWkHudKind::Bitmap) {
-        TagNext(reinterpret_cast<BYTE*>(Regs->Ecx), Site.Fix, 0, 0, FeedSource(Index));
+        TagNext(reinterpret_cast<BYTE*>(Regs->Ecx), Site.Fix, Index);
     }
 }
 
@@ -341,7 +376,7 @@ void FixedLeave(int Index) {
     int End = Queue ? Field<int>(Queue, QueueCountOffset) : 0;
     for (int I = CallStart[Index]; I < End && I < QueueMax; ++I)
         if (!Tags[I].Fix) {
-            Tags[I] = {static_cast<BYTE>(Sites[Index].Fix), 0, 0, 0};
+            Tags[I] = {static_cast<BYTE>(Sites[Index].Fix), static_cast<short>(Index), 0, 0, nullptr};
             bTagsUsed = true;
         }
     CallStart[Index] = -1;
@@ -372,6 +407,7 @@ void FixedBeforeWorld(FWkHudRegs* Regs, DWORD* Args) {
     }
     //Move the tagged commands from WA's queue to ours.
     FontBeginFrame();
+    TurnBeginFrame();
     Field<long>(OwnQueue, QueueTopOffset) = 0x10000;
     Field<int>(OwnQueue, QueueCountOffset) = 0;
     DWORD** Items = &Field<DWORD*>(Queue, QueueItemsOffset);
@@ -383,7 +419,7 @@ void FixedBeforeWorld(FWkHudRegs* Regs, DWORD* Args) {
     }
     Field<int>(Queue, QueueCountOffset) = Kept;
     ForgetTags();
-    if (Field<int>(OwnQueue, QueueCountOffset) == 0 && !FeedVisible()) return;
+    if (Field<int>(OwnQueue, QueueCountOffset) == 0 && !FeedVisible() && !TurnVisible()) return;
 
     int W = Frame.WindowW, H = Frame.WindowH;
     if (W * H > HudCapacity) {
@@ -398,7 +434,23 @@ void FixedBeforeWorld(FWkHudRegs* Regs, DWORD* Args) {
     WkHudDrawQueue(OwnQueue, Display, View, reinterpret_cast<void*>(DrawQueueAddress + Delta));
     SetDisplaySize(Display, Frame.LogicalW, Frame.LogicalH);
     FontOrder(&Field<DWORD*>(OwnQueue, QueueItemsOffset), Field<int>(OwnQueue, QueueCountOffset), W, H);
-    for (int Y = 0; Y < H; ++Y) memcpy(HudPixels + Y * W, CapturedFrame + Y * Pitch, W);
+    //A row with nothing on it is not copied again, and a row that did not change is not uploaded again.
+    if (W > MaxRows || H > MaxRows) return;
+    if (W != RowsW || H != RowsH) {
+        RowsW = W;
+        RowsH = H;
+        memset(HudPixels, KeyIndex, W * H);
+        memset(RowUsed, 0, sizeof(RowUsed));
+        memset(RowDirty, 1, sizeof(RowDirty));
+    }
+    for (int Y = 0; Y < H; ++Y) {
+        const BYTE* Row = CapturedFrame + Y * Pitch;
+        bool bUsed = !AllKey(Row, W);
+        if (!bUsed && !RowUsed[Y]) continue;
+        memcpy(HudPixels + Y * W, Row, W);
+        RowUsed[Y] = bUsed;
+        RowDirty[Y] = true;
+    }
     HudW = W;
     HudH = H;
     bHudValid = true;
@@ -436,4 +488,8 @@ void FixedInstall() {
     Logf("fixed-size HUD ready (needs wkZoom.dll and the Direct3D 9 shader renderer)");
     FontInstall();
     FeedInstall();
+    TurnInstall();
+    NameSite = wkHud_Find("worm.name", 0);
+    HealthSite = wkHud_Find("worm.health", 0);
+    FuelSite = wkHud_Find("worm.fuel", 0);
 }

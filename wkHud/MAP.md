@@ -70,8 +70,8 @@ Generated from `src/sites.txt` by `gen_sites.py`. Addresses are WA.exe 3.8.1 as 
 | `worm.health` | ENTITY_BITMAP | 0x510242 | entity | seen |  |
 | `worm.label3.text` | TEXT | 0x510128 |  | read | a third label line in the same function |
 | `worm.label3` | ENTITY_BITMAP | 0x51016E | entity | read |  |
-| `worm.label_alt.text` | TEXT | 0x50FF47 |  | read | another label path at the top of the same function |
-| `worm.label_alt` | BITMAP | 0x50FF74 | world | read |  |
+| `worm.fuel.text` | TEXT | 0x50FF47 |  | seen | jet pack fuel left, over the flying worm (state 0x78, worm+0x220) |
+| `worm.fuel` | BITMAP | 0x50FF74 | world | seen |  |
 | `worm.turn_arrow` | CALL | 0x511D31 |  | seen | bouncing arrow over the worm whose turn it is |
 | `worm.turn_arrow.draw` | SPRITE | 0x50F8E7 |  | seen |  |
 | `worm.crosshair` | CALL | 0x511D2A |  | seen | aiming crosshair |

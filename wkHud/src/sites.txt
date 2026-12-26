@@ -54,8 +54,8 @@
 510242 ENTITY_BITMAP worm.health fix=entity # seen
 510128 TEXT worm.label3.text          # read: a third label line in the same function
 51016e ENTITY_BITMAP worm.label3 fix=entity # read
-50ff47 TEXT worm.label_alt.text       # read: another label path at the top of the same function
-50ff74 BITMAP worm.label_alt fix=world # read
+50ff47 TEXT worm.fuel.text            # seen: jet pack fuel left, over the flying worm (state 0x78, worm+0x220)
+50ff74 BITMAP worm.fuel fix=world # seen
 511d31 CALL worm.turn_arrow           # seen: bouncing arrow over the worm whose turn it is
 50f8e7 SPRITE worm.turn_arrow.draw    # seen
 511d2a CALL worm.crosshair            # seen: aiming crosshair

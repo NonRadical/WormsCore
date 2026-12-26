@@ -40,6 +40,10 @@ void FontRelease();
 //For other drawers of text: the states (false = no font), a filled box, a string centred in a box, and a string's width in a box of that height.
 bool FontBegin(IDirect3DDevice9* Device);
 void FontFill(IDirect3DDevice9* Device, float X, float Y, float W, float H, DWORD Color);
+//A filled box with rounded corners and soft edges.
+void FontRound(IDirect3DDevice9* Device, float X, float Y, float W, float H, float Radius, DWORD Color);
+//Fills, lines and shapes are gathered, and this draws them in one call.
+void FontFlush(IDirect3DDevice9* Device);
 void FontLine(IDirect3DDevice9* Device, const char* Text, float X, float Y, float W, float H, DWORD Color);
 float FontWidth(const char* Text, float BoxH);
 //The text and glyph colour of the text box a screen-bitmap command draws; false if it is not one.
@@ -52,6 +56,21 @@ int FeedSource(int Site);
 void FeedNote(int Source, const char* Text, BYTE Color);
 bool FeedVisible();
 void FeedDraw(IDirect3DDevice9* Device, int WindowW, int WindowH);
+
+//Plain coloured triangles (three points each), drawn with the font's states.
+struct FShapePoint { float X, Y; DWORD Color; };
+void FontShape(IDirect3DDevice9* Device, const FShapePoint* Points, int Triangles);
+
+//The turn UI (turn.cpp): match clock, turn timer and health bars in the overlay.
+void TurnInstall();
+//True when our turn UI is in use, and when it has something to draw.
+bool TurnOn();
+bool TurnVisible();
+void TurnBeginFrame();
+//A worm's health label at a window position (the label's middle); false leaves the label to WA.
+bool TurnFuel(float X, float Y, const char* Text, BYTE Color);
+bool TurnHealth(BYTE* Entity, float X, float Y, const char* Text, BYTE Color);
+void TurnDraw(IDirect3DDevice9* Device, int WindowW, int WindowH);
 
 void FixedInstall();
 //A site with a fix mode other than FixNone is about to run its call (not skipped).
