@@ -9,16 +9,19 @@ local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
 local profiles = require("profiles")
+local telemetry = require("telemetry")
 
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
-    require("action_blast") }
+M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
+    require("action_teleport"), require("action_blast") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
 -- The last three are the ways through land for a worm with no shot and no walk: the torch across, the drill down, and the bazooka when neither will do.
-M.preferences = { bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 }
+-- Crates come before anything that ends the turn: the walk to one leaves the rest of the turn to be planned again.
+-- The teleport is for a worm that cannot shoot, walk nearer or dig: a better place to stand, at the cost of the turn.
+M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08 }
 M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
@@ -39,6 +42,9 @@ function M.preference(worm, action)
     if ai.arg("wkai") == "allytest" then return ({ tunnel = 0.2, drill = 0.19 })[action.name] or 0 end
     -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
     if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 })[action.name] or 0 end
+    -- "wkai=brain-crates" puts crates in the worm's reach and uses nothing but the walk to them; "wkai=brain-teleport" hands out a teleport and uses nothing else.
+    if ai.arg("wkai") == "brain-crates" then return action.name == "crates" and 1 or 0 end
+    if ai.arg("wkai") == "brain-teleport" then return action.name == "teleport" and 1 or 0 end
     if ai.arg("wkai") == "brain-bomb" then return ({ jetpack_attack = 1, jetpack = 0.4 })[action.name] or 0 end
     return M.preferences[action.name] or 0
 end
@@ -121,8 +127,8 @@ local base = {
             end
             local best = t.best
             if not best then
-                t.ok = t.advanced
-                t.result = t.advanced and (tostring(t.note) .. ", then nothing to do") or "nothing to do"
+                t.ok = t.advanced or t.crated
+                t.result = (t.advanced or t.crated) and (tostring(t.note) .. ", then nothing to do") or "nothing to do"
                 return "finish"
             end
             -- The winner builds its states, which go inside execute under its name.
@@ -145,6 +151,7 @@ local base = {
         parent = "turn",
         enter = function(t)
             local status = ai.turn_status()
+            telemetry.turn_end(t.ok and "PASS" or t.action and "FAIL" or "IDLE", t.action, t.advanced or t.crated)
             say(string.format("turn %d %s: worm %d, %s: %s; planned in %.1f ms over %d frames (%.1f ms at most in one), %.1f s left%s", t.number, t.ok and "PASS" or t.action and "FAIL" or "IDLE", t.worm.id, t.action or "no action",
                 tostring(t.result), t.plan_ms or 0, t.plan_frames or 0, t.plan_worst_ms or 0, status:time_remaining() or -1, status:is_in_retreat_time() and " of retreat" or ""))
             -- A turn that failed, or that found nothing to do for a reason worth a look, is kept with its land for study.
@@ -174,8 +181,10 @@ function M.on_turn(worm)
     if machine and not machine:is_in("finish") then
         say(string.format("turn %d %s: worm %d, %s: the turn ended in state %s%s", turn.number, turn.ok and "PASS" or "FAIL", turn.worm_id, turn.action or "no action",
             tostring(machine:current()), turn.note and " (" .. turn.note .. ")" or ""))
+        telemetry.turn_end(turn.ok and "PASS" or "FAIL", turn.action, turn.advanced or turn.crated)
     end
     count = count + 1
+    telemetry.turn_start(worm, count)
     -- Each turn has its own table of states, since the execute states are built for the turn.
     local states = {}
     for name, state in pairs(base) do states[name] = state end
@@ -192,6 +201,7 @@ end
 
 function M.on_frame(worm)
     turn.worm = worm
+    telemetry.frame(worm)
     machine:update()
 end
 
