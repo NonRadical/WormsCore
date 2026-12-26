@@ -181,6 +181,11 @@ function M.on_turn(worm)
     for name, state in pairs(base) do states[name] = state end
     turn = { number = count, worm = worm, worm_id = worm.id, start = { x = math.floor(worm.x), y = math.floor(worm.y) }, notes = {}, waited = 0, states = states, free_jetpack = free_jetpack, free_torch = ai.arg("wkai") == "brain-tunnel", profile = profiles.of(worm) }
     say(string.format("turn %d: worm %d is %s", count, worm.id, turn.profile.name))
+    -- In a test launch every worm has a parachute, so that routes with parachute drops are planned and seen.
+    if ai.arg("wktest") and worm:ammo("parachute") == 0 then
+        worm:ammo("parachute", { set = 1 })
+        say(string.format("turn %d: no parachute in stock, one given", count))
+    end
     machine = hsm.new(states, turn, M.verbose and function(name) say("turn " .. turn.number .. ": -> " .. name) end or nil)
     machine:go("turn")
 end

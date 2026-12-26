@@ -11,6 +11,8 @@ local M = {}
 
 M.settle = 100 -- Frames from the warp until the brain takes the turn.
 M.beside = 16  -- Pixels across from the worm the team mate is put.
+-- "wkai=allyshot" is the same with the team mate overlapping the worm and the brain free to shoot.
+if ai.arg("wkai") == "allyshot" then M.beside = 6 end
 M.cases = { "in front", "behind", "in front" }
 
 local turn, frame, ally, case, before, last = 0, 0, nil, nil, nil, nil

@@ -971,8 +971,11 @@ int PlanGround(int X, int Y, int ToX, int ToY, unsigned Drops, FMovePlan* Plan, 
     return 0;
 }
 
+const int WormHalfW = 5, WormHalfH = 8; //A worm's box for shots, about its collision mask.
+
 //Shot::FLand for a snapshot's map, with the memo of what touches its land.
-//The boxes of what wa.<Table>.all() lists (crates, mines): the mask's box when the entity can be read, else a box of the given half size.
+//The boxes of what wa.<Table>.all() lists (crates, mines, worms): the mask's box when the entity can be read, else a box of the given half size.
+//The worm with the turn is left out: it is the one shooting.
 void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector<Nav::FSolidBox>& Out) {
     const int Top = lua_gettop(L);
     lua_getglobal(L, "wa");
@@ -980,7 +983,10 @@ void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector
         const int List = lua_gettop(L);
         for (int I = 1; lua_geti(L, List, I) != LUA_TNIL; ++I) {
             int X = 0, Y = 0;
-            if (ToPosition(L, -1, &X, &Y)) {
+            lua_getfield(L, -1, "turn");
+            const bool bShooter = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+            if (!bShooter && ToPosition(L, -1, &X, &Y)) {
                 Nav::FSolidBox Box = {X - HalfW, Y - HalfH, X + HalfW, Y + HalfH};
                 lua_getfield(L, -1, "id");
                 BYTE* Entity = reinterpret_cast<BYTE*>(static_cast<uintptr_t>(static_cast<long long>(lua_tonumber(L, -1))));
@@ -1020,6 +1026,8 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
         Loose.clear();
         AddLoose(L, "crates", 9, 9, Loose);
         AddLoose(L, "mines", 4, 3, Loose);
+        //Worms too: one whose mask overlaps the shooter's is not stamped into the land, and a shell fired through it went off on it.
+        AddLoose(L, "worms", WormHalfW, WormHalfH, Loose);
     }
     Shot::FLand Land;
     Land.Cells = Map.Cells.data() + Map.Index(0, 0);
