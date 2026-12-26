@@ -619,7 +619,24 @@ BOOL WINAPI HookedSetWindowPlacement(HWND Window, const WINDOWPLACEMENT* Placeme
     return R;
 }
 
+//WA holds the mouse whether or not its window is in front: a match started behind another window took the mouse while the keys went elsewhere.
+bool InFront() {
+    DWORD Process = 0;
+    HWND Front = GetForegroundWindow();
+    return Front && GetWindowThreadProcessId(Front, &Process) && Process == GetCurrentProcessId();
+}
+
+bool bClipWaiting = false; //A clip asked for while another program was in front, set once the game is in front again.
+RECT ClipWaiting = {};
+
+void ClipWhenInFront() {
+    if (!bClipWaiting || !InFront()) return;
+    bClipWaiting = false;
+    ClipCursor(&ClipWaiting);
+}
+
 BOOL WINAPI HookedGetCursorPos(LPPOINT Point) {
+    ClipWhenInFront();
     BOOL R = GetCursorPos(Point);
     if (R && bActive && Point) *Point = ToVirtual(*Point);
     return R;
@@ -633,6 +650,8 @@ DWORD WINAPI HookedGetMessagePos() {
 }
 
 BOOL WINAPI HookedSetCursorPos(int X, int Y) {
+    if (!InFront()) return TRUE;
+    ClipWhenInFront();
     if (bActive) {
         POINT P = ToReal({X, Y});
         return SetCursorPos(P.x, P.y);
@@ -641,12 +660,17 @@ BOOL WINAPI HookedSetCursorPos(int X, int Y) {
 }
 
 BOOL WINAPI HookedClipCursor(const RECT* Rect) {
+    RECT Mapped = Rect ? *Rect : RECT{};
     if (bActive && Rect) {
         POINT A = ToReal({Rect->left, Rect->top}), B = ToReal({Rect->right, Rect->bottom});
-        RECT Mapped = {A.x, A.y, B.x, B.y};
-        return ClipCursor(&Mapped);
+        Mapped = {A.x, A.y, B.x, B.y};
     }
-    return ClipCursor(Rect);
+    bClipWaiting = Rect && !InFront();
+    if (bClipWaiting) {
+        ClipWaiting = Mapped;
+        return TRUE;
+    }
+    return ClipCursor(Rect ? &Mapped : nullptr);
 }
 
 HWND WINAPI HookedWindowFromPoint(POINT Point) {
