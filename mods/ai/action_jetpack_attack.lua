@@ -6,6 +6,7 @@
 local pause = require("pause")
 local profiles = require("profiles")
 local scoring = require("scoring")
+local worms = require("worms")
 
 local M = { name = "jetpack_attack" }
 
@@ -15,6 +16,7 @@ M.max_targets = 4               -- Only the nearest enemies are planned for.
 M.attack_share = 0.5            -- What a drop on an enemy is worth by itself; the rest of the score is the retreat spot's.
 M.drop_tries = 10               -- Frames the drop is tried for at the drop point.
 M.steady_speed = 0.1            -- Pixels a frame sideways under which the worm counts as hovering: dynamite keeps the worm's speed when let go.
+M.ally_clear = 170              -- Pixels a team mate must be from the target: dynamite took 18 health at 112 px and 28 at 154.
 M.steady_frames = 80            -- The drop is made after this many frames at the drop point even when the worm still drifts.
 
 -- Whether the worm has what the action needs; false comes with the reason.
@@ -45,11 +47,18 @@ function M.evaluator(turn)
         for _, enemy in ipairs(turn.enemies) do targets[#targets + 1] = enemy end
         table.sort(targets, function(a, b) return scoring.distance(a, worm) < scoring.distance(b, worm) end)
         local flying = profiles.flying(turn)
+        -- A worm that minds friendly fire leaves an enemy with a team mate in the blast; a dim one does not look.
+        local allies = profiles.mind(turn).traits.friendly_fire > 0 and worms.allies(worm) or {}
         local best
         local problems = {}
         for i = 1, math.min(#targets, M.max_targets) do
             local target = targets[i]
-            local reach, problem = over(worm, target, flying)
+            local friend
+            for _, ally in ipairs(allies) do
+                if scoring.distance(ally, target) <= M.ally_clear then friend = ally end
+            end
+            local reach, problem
+            if friend then problem = "has team mate " .. friend.id .. " in the blast" else reach, problem = over(worm, target, flying) end
             if reach then
                 local spot, score = scoring.best(reach.air:spots(8), turn.enemies, function(s) return scoring.distance(s, target) > scoring.blast_radius * flying.blast_care end)
                 if spot and (not best or score > best.spot_score) then best = { reach = reach, target = target, spot = spot, spot_score = score } end
