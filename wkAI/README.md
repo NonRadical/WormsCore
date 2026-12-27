@@ -244,7 +244,9 @@ A worm of a team built from a folder (`User\Teams\<folder>\roster.json` beside `
 { "name": "Top Hat", "stats": { "int": 80, "str": 40, "agi": 65 } }
 ```
 
-Each is 0 to 100; one left out of the object is 50. A worm with no `stats` object plays as before: stock health, the whole turn's reach, full planning.
+Each is 0 to 100. One left out is 60, and a roster worm with no `stats` object has 60 in all three. Only a worm that is not in a folder team's roster has no stats and plays as stock: stock health, the whole turn's reach, full planning.
+
+A roster's stats are normalized: they always add up to 60% of the most its worms could have (180 a worm, so 720 for four worms). A roster over or under that has every stat scaled by the same factor, up or down, and the log says so. When scaling up, a stat stops at 100 and what it could not take goes to the others. So the numbers in a roster are shares of a fixed budget: what counts is how they compare with each other.
 
 - `str` (strength), for every worm, players' too (`stats.lua` in the pack `mods/ai`): starting health is the scheme's times 1 to 1.5 (100 to 150 in a normal scheme), and the speed a blast or hit throws the worm with is cut by up to half (`M.health_bonus`, `M.knock_resist`).
 - `agi` (agility): `nav.reach` without `seconds` plans with half the time left at 0 and all of it at 100, so a clumsy worm gets to less ground and air. It is also the skill for throws (the grenade), melee weapons and the jet pack.

@@ -358,11 +358,46 @@ bool PatchImport(HMODULE Module, const char* Dll, const char* Function, void* Re
 }
 }
 
-//One stat of a "stats" object: 0 to 100, 50 when left out.
+//A roster's stats add up to this share of the most its worms could have: they are scaled up or down alike to meet it. A stat not given starts here too.
+const int StatBudgetPercent = 60;
+
+//One stat of a "stats" object: 0 to 100, the budget's share when left out.
 int Stat(const char* Stats, const char* Name) {
     const char* Value = Member(Stats, Name);
-    int Number = Value ? atoi(Value) : 50;
+    int Number = Value ? atoi(Value) : StatBudgetPercent;
     return Number < 0 ? 0 : Number > 100 ? 100 : Number;
+}
+
+void NormalizeStats(FTeam& Team, const wchar_t* Folder, FLog Log) {
+    std::vector<int*> Open;
+    int Sum = 0;
+    for (FWorm& Worm : Team.Worms) {
+        for (int* Value : {&Worm.Stats.Int, &Worm.Stats.Str, &Worm.Stats.Agi}) {
+            Open.push_back(Value);
+            Sum += *Value;
+        }
+    }
+    int Budget = static_cast<int>(Open.size()) * StatBudgetPercent, Left = Budget;
+    if (Sum == Budget || Open.empty()) return;
+    //Scaling up stops a stat at 100, and what it could not take goes to the others.
+    for (;;) {
+        int OpenSum = 0;
+        for (int* Value : Open) OpenSum += *Value;
+        size_t Over = Open.size();
+        for (size_t I = 0; I < Open.size() && Over == Open.size(); ++I) {
+            if (OpenSum > 0 && static_cast<long long>(*Open[I]) * Left > 100LL * OpenSum) Over = I;
+        }
+        if (Over < Open.size()) {
+            *Open[Over] = 100;
+            Left -= 100;
+            Open.erase(Open.begin() + Over);
+            continue;
+        }
+        int Count = static_cast<int>(Open.size());
+        for (int* Value : Open) *Value = OpenSum > 0 ? (*Value * Left + OpenSum / 2) / OpenSum : Left / Count;
+        break;
+    }
+    Log("team folder %ls: stats added up to %d, normalized to %d (%d%% of the most)", Folder, Sum, Budget, StatBudgetPercent);
 }
 
 std::vector<FTeam> Read(const wchar_t* GameDir, FLog Log) {
@@ -397,6 +432,7 @@ std::vector<FTeam> Read(const wchar_t* GameDir, FLog Log) {
         while (P && *P == '{' && Team.Worms.size() < WormCount) {
             FWorm Worm = {GameText(JsonString(Member(P, "name"))), L"", 1.0f, {}, VoiceFlag(P, "fallback_to_team_voice"), {}};
             const char* Stats = Member(P, "stats");
+            Worm.Stats = {true, StatBudgetPercent, StatBudgetPercent, StatBudgetPercent};
             if (Stats && *Stats == '{') Worm.Stats = {true, Stat(Stats, "int"), Stat(Stats, "str"), Stat(Stats, "agi")};
             std::wstring Hat = Wide(JsonString(Member(P, "hat")));
             if (!Hat.empty()) Worm.Hat = Team.Folder + L"assets\\hats\\" + Hat + L".png";
@@ -410,6 +446,7 @@ std::vector<FTeam> Read(const wchar_t* GameDir, FLog Log) {
             P = P ? WkSettings::SkipSpace(P) : nullptr;
             if (P && *P == ',') P = WkSettings::SkipSpace(P + 1);
         }
+        NormalizeStats(Team, Found.cFileName, Log);
         Log("team folder %ls: \"%s\", %u worms in the roster", Found.cFileName, Team.Name.c_str(), static_cast<unsigned>(Team.Worms.size()));
         Out.push_back(Team);
     } while (FindNextFileW(Search, &Found));
