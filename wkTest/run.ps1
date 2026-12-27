@@ -15,6 +15,7 @@ param(
     [switch]$NoDrums,                       # ai: the pack takes the oil drums off the map
     [string]$To = "",                       # flight: landing position in world pixels
     [ValidateRange(0, 8)][int]$Worms = 0,   # worms on each team, 0 keeps the quick game's own number
+    [ValidateRange(2, 6)][int]$TeamCount = 2, # with -Map: teams taken from the barracks list, which must hold that many
     [int]$Runs = 1,                         # flight: matches to fly in this launch
     [int]$Timeout = 240,                    # flight: seconds to wait for each outcome
     [int]$NavDebug = -1,                    # overlay mode of wkNav for this run (0 to 3), -1 to leave it
@@ -44,6 +45,7 @@ if ($Map) {
     $arguments += "wkmap=$Map"
 }
 if ($Worms -gt 0) { $arguments += "wkworms=$Worms" }
+if ($TeamCount -gt 2) { $arguments += "wkteamcount=$TeamCount" }
 if ($Teams) { $arguments += "wkteams=$Teams" }
 # wkNav's overlay mode is "nav": { "debug": n } in User\settings.json.
 $settingsFile = Join-Path $GameDir "User\settings.json"

@@ -64,6 +64,8 @@ char Scenario[64] = "";
 int CpuLevel = 3;
 char MapName[128] = "";  //A map file in User\SavedLevels the match is played on, empty for the front end's own map.
 int WormsPerTeam = 0; //Worms each team starts with, 0 to keep the front end's choice.
+int TeamsWanted = 2; //Teams taken from the barracks on the game creation screen (wkteamcount).
+int TeamsAdded = 0;
 int TargetX = -1, TargetY = -1; //Flight: the landing asked for, -1 to let wkNav pick.
 int Step = 0;                   //Front end progress: 0 main menu, 1 single player screen, 2 done; with a map: 10 game screen, 11 and 12 teams added, 13 started.
 DWORD PressedAt = 0;
@@ -635,7 +637,7 @@ void Click(HWND Window, int X, int Y) {
     SendMessageA(Window, WM_LBUTTONUP, 0, At);
 }
 
-//The front end with a map: the game creation screen, two teams from its list, start.
+//The front end with a map: the game creation screen, teams from its list, start.
 void WalkWithMap() {
     if (Step == 0) {
         HWND Button = Control(MainCreateGame);
@@ -660,8 +662,8 @@ void WalkWithMap() {
         //The first row of the barracks: a click moves that team into the game.
         Click(Teams, TeamRowX, TeamRowY);
         PressedAt = GetTickCount();
-        Logf("game screen: team %d added", Step - 9);
-        ++Step;
+        Logf("game screen: team %d added", ++TeamsAdded);
+        Step = TeamsAdded < TeamsWanted ? 11 : 12;
     } else if (Step == 12) {
         HWND Start = Control(CreateStart);
         if (!Start) return;
@@ -841,6 +843,7 @@ void Install(HMODULE Self) {
     char Value[16];
     if (Argument("wklevel", Value, sizeof(Value))) CpuLevel = atoi(Value);
     if (Argument("wkworms", Value, sizeof(Value)) && atoi(Value) >= 1 && atoi(Value) <= 8) WormsPerTeam = atoi(Value);
+    if (Argument("wkteamcount", Value, sizeof(Value)) && atoi(Value) >= 2 && atoi(Value) <= MaxTeams) TeamsWanted = atoi(Value);
     if (Argument("wkruns", Value, sizeof(Value)) && atoi(Value) > 1) Runs = atoi(Value);
     if (Argument("wkdump", Value, sizeof(Value))) {
         bDump = true;
