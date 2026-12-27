@@ -1,4 +1,4 @@
-# gen_font.py [ttf] [out]: exports a font to the atlas file wkHud draws HUD text with (default: Barlow Bold).
+# gen_font.py [ttf] [out]: exports a font to the atlas file wkHud draws HUD text with (default: Outfit Medium).
 # Format: "WKF1", atlas w, h (u32), em, ascent, descent, cap height (f32), glyph count (u32),
 # then per glyph: code (u32), x, y, w, h in the atlas (u16), left, top from the baseline, advance (f32), then w*h coverage bytes.
 import os, struct, sys
@@ -11,7 +11,7 @@ ATLAS_W = 1024
 here = os.path.dirname(os.path.abspath(__file__))
 # Fonts installed for one user live under the local application data folder, the rest under Windows.
 FOLDERS = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts"), os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")]
-ttf = sys.argv[1] if len(sys.argv) > 1 else "Barlow-Bold.ttf"
+ttf = sys.argv[1] if len(sys.argv) > 1 else "Outfit-Medium.ttf"
 if not os.path.exists(ttf): ttf = next((os.path.join(d, ttf) for d in FOLDERS if os.path.exists(os.path.join(d, ttf))), ttf)
 out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "font", "hud.wkfont")
 font = ImageFont.truetype(ttf, EM)

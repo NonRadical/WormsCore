@@ -27,6 +27,8 @@ const float ClockHeight = 21; //Match clock, top right.
 const float ClockPad = 8;
 const float TimerHeight = 32; //Turn timer, top middle.
 const float TimerPad = 9, TimerGap = 8;
+const float TimerTighten = 2; //Pixels the timer's digits stand closer than a full cell.
+const DWORD FadedAlpha = 0x48; //The timer's leading 0.
 const float RingRadius = 10, RingThickness = 5.5f;
 const int RingSteps = 48;
 const DWORD RingBackColor = 0x38FFFFFF;
@@ -41,7 +43,7 @@ const int FullHealth = 100; //A bar is full at this health, or at the most the w
 const float NamePlateH = 17, NamePad = 7; //Name plate over a worm, the height of WA's label.
 
 //One worm's labels this frame: its name plate and its health plate.
-struct FBar { BYTE* Entity; bool bName, bHealth; float NameX, NameY, X, Y; int Health, Most; BYTE NameColor, Color; char Name[64]; };
+struct FBar { BYTE* Entity; bool bTurn, bName, bHealth; float NameX, NameY, X, Y; int Health, Most; BYTE NameColor, Color; char Name[64]; };
 const int MaxBars = 64;
 FBar Bars[MaxBars];
 int BarCount = 0;
@@ -59,6 +61,9 @@ int MostCount = 0;
 void* MostSession = nullptr;
 
 bool bOff = false, bTimersHidden = false;
+//The clocks as read when WA drew the frame: when the overlay draws, a match that ended has freed its entities.
+struct FClocks { bool bRead; DWORD Tick; int Frames, TurnMs, RetreatMs; } Clocks = {};
+const DWORD ClocksLastMs = 250; //Clocks older than this are not drawn.
 int TimersSite = -1;
 int ClockTop = 0; //The clock the ring is full at, in milliseconds.
 int ClockLast = 0;
@@ -153,6 +158,8 @@ FBar* BarOf(BYTE* Entity) {
     if (BarCount >= MaxBars) return nullptr;
     Bars[BarCount] = {};
     Bars[BarCount].Entity = Entity;
+    //Read now: when the overlay draws, a match that ended has freed its worms.
+    Bars[BarCount].bTurn = Field<int>(Entity, WormTurnOffset) != 0;
     return &Bars[BarCount++];
 }
 
@@ -191,17 +198,13 @@ void DrawBar(IDirect3DDevice9* Device, const FBar& B, float Cell) {
     }
 }
 
-bool HasTurn(const FBar& B) {
-    return Field<int>(B.Entity, WormTurnOffset) != 0;
-}
-
 //The labels of the worm whose turn it is go on top of everyone else's.
 void DrawBars(IDirect3DDevice9* Device) {
     float Cell = CellWidth(BarPlateH);
     for (int I = 0; I < BarCount; ++I)
-        if (!HasTurn(Bars[I])) DrawBar(Device, Bars[I], Cell);
+        if (!Bars[I].bTurn) DrawBar(Device, Bars[I], Cell);
     for (int I = 0; I < BarCount; ++I)
-        if (HasTurn(Bars[I])) DrawBar(Device, Bars[I], Cell);
+        if (Bars[I].bTurn) DrawBar(Device, Bars[I], Cell);
 }
 
 void DrawFuel(IDirect3DDevice9* Device) {
@@ -223,8 +226,8 @@ void DrawFuel(IDirect3DDevice9* Device) {
     Mono(Device, Text, X + FuelPad + 2 * FuelRingRadius + FuelGap + Digits - MonoWidth(Text, Cell), Y, FuelPlateH, Cell, Color);
 }
 
-void DrawClock(IDirect3DDevice9* Device, BYTE* World, int WindowW) {
-    int Seconds = Field<int>(World, WorldFrameOffset) / FramesPerSecond;
+void DrawClock(IDirect3DDevice9* Device, int WindowW) {
+    int Seconds = Clocks.Frames / FramesPerSecond;
     if (Seconds < 0) return;
     char Text[16];
     sprintf_s(Text, "%02d:%02d", Seconds / 60 % 100, Seconds % 60);
@@ -233,8 +236,8 @@ void DrawClock(IDirect3DDevice9* Device, BYTE* World, int WindowW) {
     Mono(Device, Text, X + ClockPad, Margin, ClockHeight, Cell, TextColor);
 }
 
-void DrawTimer(IDirect3DDevice9* Device, BYTE* Root, int WindowW) {
-    int Retreat = Field<int>(Root, RootRetreatMsOffset), Turn = Field<int>(Root, RootTurnMsOffset);
+void DrawTimer(IDirect3DDevice9* Device, int WindowW) {
+    int Retreat = Clocks.RetreatMs, Turn = Clocks.TurnMs;
     bool bRetreat = Retreat > 0;
     int Ms = bRetreat ? Retreat : Turn;
     if (Ms < 0 || Ms > 3600000) return;
@@ -244,8 +247,8 @@ void DrawTimer(IDirect3DDevice9* Device, BYTE* Root, int WindowW) {
     ClockLast = Ms;
     int Seconds = (Ms + 999) / 1000;
     char Text[16];
-    sprintf_s(Text, "%2d", Seconds);
-    float Cell = CellWidth(TimerHeight);
+    sprintf_s(Text, "%02d", Seconds);
+    float Cell = CellWidth(TimerHeight) - TimerTighten;
     float W = TimerPad + 2 * RingRadius + TimerGap + MonoWidth(Text, Cell) + TimerPad;
     float X = static_cast<float>(static_cast<int>((WindowW - W) / 2));
     DWORD Color = bRetreat ? RetreatColor : Seconds <= LowSeconds ? LowColor : TextColor;
@@ -253,7 +256,14 @@ void DrawTimer(IDirect3DDevice9* Device, BYTE* Root, int WindowW) {
     float CX = X + TimerPad + RingRadius, CY = Margin + TimerHeight / 2;
     Ring(Device, CX, CY, RingRadius, RingThickness, 1, RingBackColor);
     Ring(Device, CX, CY, RingRadius, RingThickness, ClockTop > 0 ? static_cast<float>(Ms) / ClockTop : 0, Color);
-    Mono(Device, Text, X + TimerPad + 2 * RingRadius + TimerGap, Margin, TimerHeight, Cell, Color);
+    float TextX = X + TimerPad + 2 * RingRadius + TimerGap;
+    //A number under 10 gets a faded 0 in front of it.
+    if (Seconds < 10) {
+        Mono(Device, "0", TextX, Margin, TimerHeight, Cell, (Color & 0x00FFFFFF) | (FadedAlpha << 24));
+        Mono(Device, Text + 1, TextX + Cell, Margin, TimerHeight, Cell, Color);
+    } else {
+        Mono(Device, Text, TextX, Margin, TimerHeight, Cell, Color);
+    }
 }
 }
 
@@ -277,6 +287,15 @@ void TurnBeginFrame() {
     //A frame without the label ends the flight: the next one's ring starts full again.
     if (!Fuel.bShown) FuelTop = 0;
     Fuel.bShown = false;
+    BYTE* Game = TurnOn() ? Runtime() : nullptr;
+    BYTE* World = Game ? Field<BYTE*>(Game, RuntimeWorldOffset) : nullptr;
+    BYTE* Root = Game ? Field<BYTE*>(Game, RuntimeRootOffset) : nullptr;
+    Clocks.bRead = World && Root;
+    if (!Clocks.bRead) return;
+    Clocks.Tick = GetTickCount();
+    Clocks.Frames = Field<int>(World, WorldFrameOffset);
+    Clocks.TurnMs = Field<int>(Root, RootTurnMsOffset);
+    Clocks.RetreatMs = Field<int>(Root, RootRetreatMsOffset);
 }
 
 bool TurnName(BYTE* Entity, float X, float Y, const char* Text, BYTE Color) {
@@ -324,8 +343,7 @@ bool TurnHealth(BYTE* Entity, float X, float Y, const char* Text, BYTE Color) {
 }
 
 void TurnDraw(IDirect3DDevice9* Device, int WindowW, int WindowH) {
-    BYTE* Game = TurnOn() ? Runtime() : nullptr;
-    if (!Game || !FontBegin(Device)) return;
+    if (!Clocks.bRead || GetTickCount() - Clocks.Tick > ClocksLastMs || !FontBegin(Device)) return;
     //WA's own timers go once ours are really on screen.
     if (!bTimersHidden && TimersSite >= 0) {
         wkHud_SetHidden(TimersSite, 1);
@@ -336,8 +354,6 @@ void TurnDraw(IDirect3DDevice9* Device, int WindowW, int WindowH) {
     Device->SetScissorRect(&Whole);
     DrawBars(Device);
     DrawFuel(Device);
-    BYTE* World = Field<BYTE*>(Game, RuntimeWorldOffset);
-    BYTE* Root = Field<BYTE*>(Game, RuntimeRootOffset);
-    if (World) DrawClock(Device, World, WindowW);
-    if (Root) DrawTimer(Device, Root, WindowW);
+    DrawClock(Device, WindowW);
+    DrawTimer(Device, WindowW);
 }

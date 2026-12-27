@@ -62,7 +62,8 @@ struct FHeldSheet {
 const int HeldColumns = 8;
 
 //What WA drew for one worm this frame.
-struct FWormDraw { BYTE* Worm; DWORD Sprite, Phase; long X, Y, CameraX, CameraY; };
+//Team and index are read when the worm is drawn: by the time the overlay draws, a match that ended has freed its worms.
+struct FWormDraw { BYTE* Worm; DWORD Team, Index; DWORD Sprite, Phase; long X, Y, CameraX, CameraY; };
 
 struct FHat { std::wstring Path; IDirect3DTexture9* Texture; bool bTried; };
 
@@ -204,8 +205,7 @@ void LoadTeams() {
 }
 
 //The look of a worm: from its team's folder when one has the team's name; with no team folders at all every worm gets a placeholder hat.
-bool LookOf(void* Worm, FLook& Look) {
-    DWORD Team = Field<DWORD>(Worm, WormTeam), Index = Field<DWORD>(Worm, WormIndex);
+bool LookOf(DWORD Team, DWORD Index, FLook& Look) {
     if (Looks.empty()) {
         Look = {static_cast<int>((Team * 3 + Index) % (Placeholders ? Placeholders : 1)), 1.0f};
         return Placeholders > 0;
@@ -331,7 +331,7 @@ void DrawHat(IDirect3DDevice9* Device, const FWormDraw& Draw, float Scale, float
     const FTrackFrame& Track = Sheet.Frames[Frame];
     if (Track.Flags & FlagNoHead) return;
     FLook Look = {};
-    if (!LookOf(Draw.Worm, Look)) return;
+    if (!LookOf(Draw.Team, Draw.Index, Look)) return;
     FHat& Hat = Hats[Look.Hat];
     if (!Hat.bTried) {
         Hat.bTried = true;
@@ -531,7 +531,7 @@ int __cdecl OnWormSprite(FWkHudCall* Call) {
     BYTE* Runtime = Session ? Field<BYTE*>(Session, SessionRuntime) : nullptr;
     BYTE* World = Runtime ? Field<BYTE*>(Runtime, RuntimeWorld) : nullptr;
     if (!World) return 0;
-    FWormDraw Draw = {CurrentWorm, Call->Args[2], Call->Args[3], static_cast<long>(Call->Args[1]), static_cast<long>(Call->Regs->Eax),
+    FWormDraw Draw = {CurrentWorm, Field<DWORD>(CurrentWorm, WormTeam), Field<DWORD>(CurrentWorm, WormIndex), Call->Args[2], Call->Args[3], static_cast<long>(Call->Args[1]), static_cast<long>(Call->Regs->Eax),
                       Field<long>(World, WorldCameraX), Field<long>(World, WorldCameraY)};
     if (LogLeft > 0) {
         --LogLeft;
