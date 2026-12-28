@@ -3,9 +3,11 @@
 -- rate_shot(ctx) gives the function ai.shot is handed as `rate`: it is asked about the place a shot is meant to go off, not about where a badly aimed one ends up.
 -- ctx: from, target, allies (lists of positions), hurts_within and keep_clear (the weapon's, in pixels).
 
+local scoring = require("scoring")
+
 local M = {}
 
-M.drum_reach = 50 -- Pixels from an explosion within which an oil drum goes up too.
+M.drum_reach = 50 -- Pixels from an explosion within which an oil drum or a mine goes up too.
 
 local function near(x, y, p, within)
     local dx, dy = p.x - x, p.y - y
@@ -15,10 +17,10 @@ end
 -- Makes a rate_shot from traits:
 --   foresight 0 to 1: how much of the miss to expect under its own aim error it counts on top of the perfect shot's miss.
 --   friendly_fire: how much an explosion by itself or a team mate counts against one by the target (0 = does not care).
---   drums: it sees the oil drums a blast would set off, and counts their blast as part of the shot's.
+--   drums: it sees the oil drums and mines a blast would set off, and counts their blast as part of the shot's.
 function M.rater(traits)
     return function(ctx)
-        local drums = traits.drums and wa.oil.all() or {}
+        local drums = traits.drums and scoring.explosives() or {}
         local function harm(x, y)
             local worst = near(x, y, ctx.from, ctx.keep_clear)
             for _, ally in ipairs(ctx.allies) do worst = math.max(worst, near(x, y, ally, ctx.keep_clear)) end
@@ -53,7 +55,7 @@ profile("average", { aim = 0.02, power = 0.05, fuse = 1 }, { foresight = 1, frie
 --   drop_off: pixels to either side its drop point may sit from over the target.
 --   blast_care: share of the blast radius its retreat spot keeps from the target.
 profile("dim", { aim = 0.04, power = 0.1, fuse = 1 }, { foresight = 0, friendly_fire = 0, drums = false, solver = "fast",
-    flying = { speed = 0.65, fuel_hope = { chance = 50, most = 40 }, steady_speed = 0.6, steady_frames = 25, drop_off = 22, blast_care = 0.7 } })
+    flying = { speed = 0.65, fuel_hope = { chance = 50, most = 40 }, steady_speed = 0.6, steady_frames = 25, drop_off = 22, blast_care = 0.5 } })
 
 -- What a turn's flights go by, drawn once a turn: speed, fuel_scale, steady_speed, steady_frames (nil = the action's own), drop_off (pixels, signed), blast_care.
 function M.flying(turn)
@@ -76,12 +78,13 @@ M.order = { "sharp", "average", "dim" }
 
 -- The profile of a worm for one skill ("int", the default, or "agi"): sharp unless the command line or its stats say otherwise.
 -- A worm with stats (ai.stats, from its team's roster) thinks at its best on that stat's share of its turns and is dim on the others.
--- "wkprofile=<name>" gives all worms that one; "wkai=brain-error" makes them average, "wkai=brain-dim" dim; "wkai=brain-mixed" hands the three out by the worm's place in its team.
+-- "wkprofile=<name>" gives all worms that one; "wkai=brain-error" makes them average, "wkai=brain-dim" dim, "wkai=brain-sharp" sharp whatever their stats; "wkai=brain-mixed" hands the three out by the worm's place in its team.
 function M.of(worm, skill)
     local forced = ai.arg("wkprofile")
     if forced and M[forced] and M[forced].rate_shot then return M[forced] end
     if ai.arg("wkai") == "brain-error" then return M.average end
     if ai.arg("wkai") == "brain-dim" or ai.arg("wkai") == "bomb-dim" then return M.dim end
+    if ai.arg("wkai") == "brain-sharp" then return M.sharp end
     -- One team dim against one sharp: "dim-vs-sharp" makes team 1 the dim one, "sharp-vs-dim" team 2.
     local dim_team = ai.arg("wkai") == "dim-vs-sharp" and 1 or ai.arg("wkai") == "sharp-vs-dim" and 2 or nil
     if dim_team then return math.floor(worm.id / 16) == dim_team and M.dim or M.sharp end

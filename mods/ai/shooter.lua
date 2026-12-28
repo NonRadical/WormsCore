@@ -6,6 +6,7 @@ local pause = require("pause")
 local scoring = require("scoring")
 local worms = require("worms")
 local profiles = require("profiles")
+local recover = require("recover")
 
 local M = {}
 
@@ -264,7 +265,7 @@ function M.action(config)
                         end,
                         update = function(t)
                             if not plan.move or plan.move.status == "done" then return "aim" end
-                            if not plan.move.running then return failed(t, "move to the firing spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
+                            if not plan.move.running then return recover.failed(t, config.name, "move to the firing spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")", plan.move) end
                         end,
                     },
                     aim = pause.state(pause.before_action, "fire"),

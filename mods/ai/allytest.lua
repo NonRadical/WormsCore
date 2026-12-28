@@ -1,6 +1,6 @@
 -- Ally test: each turn a team mate is put right by the worm with the turn and the brain then plays with the blow torch and the drill only,
 -- to see that neither is used into or beside the team mate.
--- The cases go round: the team mate in front (toward the nearest enemy), behind, in front again.
+-- The cases go round: the team mate in front (toward the nearest enemy), behind, further ahead (where a dig that stops short of it may still burn it).
 -- Lines start with ALLY; PASS = the team mate lost no health over the turn.
 
 local worms = require("worms")
@@ -13,7 +13,8 @@ M.settle = 100 -- Frames from the warp until the brain takes the turn.
 M.beside = 16  -- Pixels across from the worm the team mate is put.
 -- "wkai=allyshot" is the same with the team mate overlapping the worm and the brain free to shoot.
 if ai.arg("wkai") == "allyshot" then M.beside = 6 end
-M.cases = { "in front", "behind", "in front" }
+M.ahead = 55   -- Pixels across for the case further ahead.
+M.cases = { "in front", "behind", "ahead" }
 
 local turn, frame, ally, case, before, last = 0, 0, nil, nil, nil, nil
 
@@ -55,9 +56,10 @@ function M.on_frame(worm)
         end
         local toward = enemy.x < worm.x and -1 or 1
         local side = M.cases[case] == "behind" and -toward or toward
-        local ok = ally:warp({ x = worm.x + side * M.beside, y = worm.y - 6, vx = 0, vy = 0 })
+        local across = M.cases[case] == "ahead" and M.ahead or M.beside
+        local ok = ally:warp({ x = worm.x + side * across, y = worm.y - 6, vx = 0, vy = 0 })
         wa.log(string.format("ALLY turn %d: worm %d at %.0f,%.0f, enemy %d at %.0f,%.0f, team mate %d put %s at %.0f,%.0f: %s", turn, worm.id, worm.x, worm.y, enemy.id, enemy.x,
-            enemy.y, ally.id, M.cases[case], worm.x + side * M.beside, worm.y - 6, tostring(ok)))
+            enemy.y, ally.id, M.cases[case], worm.x + side * across, worm.y - 6, tostring(ok)))
         return
     end
     if frame < 40 + M.settle then return end

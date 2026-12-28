@@ -24,6 +24,7 @@ const int EdgeOvershoot = 12;    //A worm still on the ground this far past a dr
 const int SettleFrames = 5, AirFrames = 500, JumpRetryFrames = 30;
 const int MaxReplans = 6, NotReadyFrames = 150;
 const int MaxSameSpot = 2; //Plans in a row from one spot before the move gives up.
+const int CollectFrames = 3; //Frames a worm at rest is marked as having had input before a plan or a take-off.
 const int JetStartFrames = 25;
 const int MaxHoldFrames = 150;      //Frames a worm hovers at a drop point before it flies on by itself.
 const float HoldGain = 0.15f;       //Speed wanted per pixel from the point held.
@@ -366,6 +367,8 @@ struct FMoveState {
     bool bLeftGround = false, bRetried = false;
     std::vector<int> Trail; //A jump as the game flew it: x, y and speed in 16.16 and the state, a frame at a time.
     int ReplanX = 0, ReplanY = 0, SameSpot = 0; //Where the way was last planned again, and how often in a row from there.
+    int Collect = 0; //Frames left of marking the worm as having had input, so the game collects a crate it rests on or by.
+    bool bCollected = false; //A take-off has had its frames of that.
     Nav::FBans Bans;       //Moves that went wrong in this move: the way is not planned through them again.
     const char* Pending = ""; //Why the move fails when no way is found after a flight went wrong.
     int FuelStart = 0, FuelUsed = 0;
@@ -518,6 +521,17 @@ void BeginReplan(FMoveState* Move, const char* Why) {
     Press(Move->Worm, false, false, false);
     Move->Phase = EPhase::Replan;
     Move->Wait = 0;
+    Move->Collect = CollectFrames;
+}
+
+//A worm that came down on a crate rests on it without collecting it (the game wants an input first), higher than any ground the nav data has.
+//True while the worm is being marked as having had input; the crate then goes and the worm drops to the ground.
+bool Collecting(FMoveState* Move) {
+    if (Move->Collect <= 0) return false;
+    --Move->Collect;
+    Field<int>(Move->Worm, Game::WormHadInput) = 1;
+    Move->Still = 0;
+    return true;
 }
 
 //Presses the jump key for a jump link.
@@ -673,6 +687,12 @@ void FlightFrame(FMoveState* Move) {
             if (++Move->Wait > AirFrames) Fail(Move, "stuck");
             return;
         }
+        //A crate under the worm would be collected by the fire press and take the worm's footing as the pack lights.
+        if (!Move->bCollected) {
+            Move->bCollected = true;
+            Move->Collect = CollectFrames;
+        }
+        if (Collecting(Move)) return;
         if (Move->bFreeJet) {
             Game::SetState(Worm, Game::StateJetpack);
         } else {
@@ -763,6 +783,7 @@ void Tick(FMoveState* Move) {
         return;
     case EPhase::Replan: {
         Press(Worm, false, false, false);
+        if (Collecting(Move)) return;
         if (Move->Still < 3 && ++Move->Wait <= AirFrames) return;
         if (!Move->bReplan || Move->Replans >= MaxReplans) return Fail(Move, *Move->Pending ? Move->Pending : Move->bReplan ? "stuck" : "blocked");
         //Planning again from the very spot of the last plan got the worm nowhere: more of the same will not either.

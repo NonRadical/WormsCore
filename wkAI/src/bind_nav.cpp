@@ -4,6 +4,7 @@
 #include "game.h"
 #include "move.h"
 #include "shot.h"
+#include "torch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -997,7 +998,7 @@ Shot::ESolve SolveMode(lua_State* L, int Options) {
 //Shot::FLand for a snapshot's map, with the memo of what touches its land.
 //The boxes of what wa.<Table>.all() lists (crates, mines, worms): the mask's box when the entity can be read, else a box of the given half size.
 //The worm with the turn is left out: it is the one shooting.
-void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector<Nav::FSolidBox>& Out) {
+void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector<Nav::FSolidBox>& Out, const FSnapshot* Stamped = nullptr) {
     const int Top = lua_gettop(L);
     lua_getglobal(L, "wa");
     if (lua_istable(L, -1) && lua_getfield(L, -1, Table) == LUA_TTABLE && lua_getfield(L, -1, "all") == LUA_TFUNCTION && lua_pcall(L, 0, 1, 0) == LUA_OK && lua_istable(L, -1)) {
@@ -1008,7 +1009,32 @@ void AddLoose(lua_State* L, const char* Table, int HalfW, int HalfH, std::vector
             const bool bShooter = lua_toboolean(L, -1) != 0;
             lua_pop(L, 1);
             if (!bShooter && ToPosition(L, -1, &X, &Y)) {
+                //A worm stamped into the land where it stands is there with its true mask already.
+                bool bInLand = false;
+                for (int O = 0; Stamped && O < Stamped->ObstacleCount && !bInLand; ++O) {
+                    const FWkNavObstacle& Obstacle = Stamped->Obstacles[O];
+                    bInLand = Obstacle.Kind == WkNavKindWorm && Obstacle.X == X && Obstacle.Y == Y;
+                }
+                if (bInLand) {
+                    lua_pop(L, 1);
+                    continue;
+                }
                 Nav::FSolidBox Box = {X - HalfW, Y - HalfH, X + HalfW, Y + HalfH};
+                if (Stamped) {
+                    //One that is not gets the box of the worm mask, which the entity's own shape is wider than.
+                    Box = {X, Y, X, Y};
+                    for (const Nav::FBodyRow& Row : Stamped->Map->Body.Rows) {
+                        Box.Left = std::min(Box.Left, X + Row.Left);
+                        Box.Right = std::max(Box.Right, X + Row.Right);
+                        Box.Top = std::min(Box.Top, Y + Row.Dy);
+                        Box.Bottom = std::max(Box.Bottom, Y + Row.Dy);
+                    }
+                    static int Logged = 0;
+                    if (Logged < 6 && ++Logged) Logf("shot land: worm not in the land at %d,%d, box %d,%d to %d,%d", X, Y, Box.Left, Box.Top, Box.Right, Box.Bottom);
+                    Out.push_back(Box);
+                    lua_pop(L, 1);
+                    continue;
+                }
                 lua_getfield(L, -1, "id");
                 BYTE* Entity = reinterpret_cast<BYTE*>(static_cast<uintptr_t>(static_cast<long long>(lua_tonumber(L, -1))));
                 lua_pop(L, 1);
@@ -1048,7 +1074,7 @@ Shot::FLand LandOf(lua_State* L, FSnapshot* Snapshot) {
         AddLoose(L, "crates", 9, 9, Loose);
         AddLoose(L, "mines", 4, 3, Loose);
         //Worms too: one whose mask overlaps the shooter's is not stamped into the land, and a shell fired through it went off on it.
-        AddLoose(L, "worms", WormHalfW, WormHalfH, Loose);
+        AddLoose(L, "worms", WormHalfW, WormHalfH, Loose, Snapshot);
         NotLand.clear();
         AddLoose(L, "oil", 10, 15, NotLand);
     }
@@ -1298,6 +1324,66 @@ int AiShotPath(lua_State* L) {
     return 1;
 }
 
+//ai.torch(from, {facing=, aim=, run=}): how a blow torch dig from a worm position goes, by the game's rule on a copy of the land.
+//{frames, x, y, run, stop = "time"|"length"|"blocked"|"no_floor", fall, wall, cut, trail = {{x=, y=}, ...}}; nil when the game's dig shapes cannot be read.
+int AiTorch(lua_State* L) {
+    int X = 0, Y = 0;
+    luaL_argcheck(L, ToPosition(L, 1, &X, &Y), 1, "a worm or a position {x=, y=} is expected");
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_getfield(L, 2, "facing");
+    lua_getfield(L, 2, "aim");
+    lua_getfield(L, 2, "run");
+    const int Facing = luaL_checknumber(L, -3) < 0 ? -1 : 1;
+    const double Aim = luaL_optnumber(L, -2, 0.5);
+    const int Run = static_cast<int>(luaL_optnumber(L, -1, 1000));
+    lua_pop(L, 3);
+    static Torch::FBrushes Brushes;
+    static const BYTE* BrushWorld = nullptr;
+    if (BrushWorld != GameWorld() || !Brushes.bRead) {
+        BrushWorld = GameWorld();
+        if (!Torch::ReadBrushes(BrushWorld, Brushes)) Logf("torch: the game's dig shapes are not where they are expected");
+    }
+    if (!Brushes.bRead) {
+        lua_pushnil(L);
+        return 1;
+    }
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    Torch::FDig Dig;
+    //The game drops the part of a pixel from the worm's position when the torch is lit.
+    Torch::Dig(*Snapshot->Map, Brushes, X << 16, Y << 16, Facing, Torch::DirectionY(reinterpret_cast<const int*>(0x6A1860 + Delta), Aim), Run, Dig);
+    const char* const Stops[] = {"time", "length", "blocked", "no_floor"};
+    lua_createtable(L, 0, 7);
+    lua_pushinteger(L, Dig.Frames);
+    lua_setfield(L, -2, "frames");
+    lua_pushnumber(L, Dig.X / 65536.0);
+    lua_setfield(L, -2, "x");
+    lua_pushnumber(L, Dig.Y / 65536.0);
+    lua_setfield(L, -2, "y");
+    lua_pushnumber(L, (Dig.X / 65536.0 - X) * Facing);
+    lua_setfield(L, -2, "run");
+    lua_pushstring(L, Stops[static_cast<int>(Dig.Stop)]);
+    lua_setfield(L, -2, "stop");
+    lua_pushinteger(L, Dig.Fall);
+    lua_setfield(L, -2, "fall");
+    //Pixels of the run that went through land the worm did not fit in, and the land pixels removed.
+    lua_pushnumber(L, Dig.WallFrames * 0.54);
+    lua_setfield(L, -2, "wall");
+    lua_pushinteger(L, Dig.Cut);
+    lua_setfield(L, -2, "cut");
+    lua_createtable(L, static_cast<int>(Dig.Trail.size()), 0);
+    for (size_t I = 0; I < Dig.Trail.size(); ++I) {
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, Dig.Trail[I].X);
+        lua_setfield(L, -2, "x");
+        lua_pushinteger(L, Dig.Trail[I].Y);
+        lua_setfield(L, -2, "y");
+        lua_rawseti(L, -2, static_cast<lua_Integer>(I + 1));
+    }
+    lua_setfield(L, -2, "trail");
+    return 1;
+}
+
 //A number from -1 to 1, more often near 0, from the simulation's generator (wa.random) so every machine gets the same one.
 double Spread(lua_State* L) {
     double Sum = 0;
@@ -1516,7 +1602,7 @@ int AiHomingPath(lua_State* L) {
 }
 
 void OpenShot(lua_State* L) {
-    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {"torch", AiTorch}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
 

@@ -7,6 +7,7 @@ const DWORD EntityState = 0x44, EntityWorld = 0x2C, EntityX = 0x84, EntityY = 0x
 const DWORD WormTeam = 0xFC, WormIndex = 0x100, WormTurn = 0x104, WormSelectedWeapon = 0x170, WormSelectedAmmo = 0x174, WormHealth = 0x178;
 const DWORD WormTurnSide = 0x1A8; //-1 facing left, +1 facing right.
 const DWORD WormKeyUp = 0x1D4, WormKeyDown = 0x1D8, WormKeyLeft = 0x1DC, WormKeyRight = 0x1E0;
+const DWORD WormHadInput = 0x154; //Set by the worm's input messages: only then does the game collect the crates in its reach.
 const DWORD WormFuel = 0x220, WormWeaponsEnabled = 0x28C;
 const DWORD WormAim = 0x24C;       //The aim a shot is built from: 0 straight down, 0x8000 level, 0x10000 straight up, on the side the worm faces.
 const DWORD WormAimDrawn = 0x270;  //The aim the worm is drawn with.

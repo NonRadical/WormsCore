@@ -6,5 +6,5 @@ return require("shooter").action({
     weapon = "magic_bullet",
     homing = true,
     hurts_within = 45,
-    keep_clear = 70,
+    keep_clear = 202, -- The blast costs health out to 2 * (damage + 2) px: damage 100.
 })

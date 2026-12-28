@@ -7,5 +7,5 @@ return require("shooter").action({
     homing = true,
     spots_per_frame = 1, -- Aim and power are both searched.
     hurts_within = 45,
-    keep_clear = 70,
+    keep_clear = 102, -- The blast costs health out to 2 * (damage + 2) px: damage 50.
 })

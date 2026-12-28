@@ -5,6 +5,7 @@
 
 local pause = require("pause")
 local profiles = require("profiles")
+local recover = require("recover")
 local scoring = require("scoring")
 local worms = require("worms")
 
@@ -16,8 +17,10 @@ M.max_targets = 4               -- Only the nearest enemies are planned for.
 M.attack_share = 0.5            -- What a drop on an enemy is worth by itself; the rest of the score is the retreat spot's.
 M.drop_tries = 10               -- Frames the drop is tried for at the drop point.
 M.steady_speed = 0.1            -- Pixels a frame sideways under which the worm counts as hovering: dynamite keeps the worm's speed when let go.
-M.ally_clear = 170              -- Pixels a team mate must be from the target: dynamite took 18 health at 112 px and 28 at 154.
+M.ally_clear = 152              -- Pixels a team mate must be from the target: the dynamite's blast.
 M.steady_frames = 80            -- The drop is made after this many frames at the drop point even when the worm still drifts.
+M.chain = 110                   -- Pixels from the target within which the dynamite sets off an oil drum or a mine.
+M.mine_blast = 102              -- Pixels a mine set off that way hurts within.
 
 -- Whether the worm has what the action needs; false comes with the reason.
 function M.usable(turn)
@@ -49,6 +52,7 @@ function M.evaluator(turn)
         local flying = profiles.flying(turn)
         -- A worm that minds friendly fire leaves an enemy with a team mate in the blast; a dim one does not look.
         local allies = profiles.mind(turn).traits.friendly_fire > 0 and worms.allies(worm) or {}
+        local sees = profiles.mind(turn).traits.drums
         local best
         local problems = {}
         for i = 1, math.min(#targets, M.max_targets) do
@@ -57,10 +61,32 @@ function M.evaluator(turn)
             for _, ally in ipairs(allies) do
                 if scoring.distance(ally, target) <= M.ally_clear then friend = ally end
             end
+            -- What the dynamite would set off, for a worm that looks: a drum's fire goes anywhere, a mine is one more blast.
+            local drum
+            local mines = {}
+            for _, thing in ipairs(sees and scoring.explosives() or {}) do
+                if scoring.distance(thing, target) <= M.chain then
+                    if thing.kind == "drum" then drum = thing else mines[#mines + 1] = thing end
+                end
+            end
+            for _, mine in ipairs(mines) do
+                for _, ally in ipairs(allies) do
+                    if scoring.distance(ally, mine) <= M.mine_blast then friend = ally end
+                end
+            end
+            local function clear(s)
+                if scoring.distance(s, target) <= scoring.blast_radius * flying.blast_care then return false end
+                for _, mine in ipairs(mines) do
+                    if scoring.distance(s, mine) <= M.mine_blast then return false end
+                end
+                return true
+            end
             local reach, problem
-            if friend then problem = "has team mate " .. friend.id .. " in the blast" else reach, problem = over(worm, target, flying) end
+            if friend then problem = "has team mate " .. friend.id .. " in the blast"
+            elseif drum then problem = string.format("has an oil drum %d px from it", math.floor(scoring.distance(drum, target)))
+            else reach, problem = over(worm, target, flying) end
             if reach then
-                local spot, score = scoring.best(reach.air:spots(8), turn.enemies, function(s) return scoring.distance(s, target) > scoring.blast_radius * flying.blast_care end)
+                local spot, score = scoring.best(reach.air:spots(8), turn.enemies, clear)
                 if spot and (not best or score > best.spot_score) then best = { reach = reach, target = target, spot = spot, spot_score = score } end
                 if not spot then problems[#problems + 1] = "worm " .. target.id .. " no retreat spot in time" end
             else
@@ -80,9 +106,15 @@ function M.evaluator(turn)
 
     function E:build()
         local plan = self.plan
+        local function dropped()
+            return string.format("dropped %s at %d,%d (%d px across from worm %d, sideways speed %.2f)", M.weapon, plan.dropped_at.x, plan.dropped_at.y,
+                math.floor(math.abs(plan.dropped_at.x - plan.target.x)), plan.target.id, plan.drop_speed or 0)
+        end
         local function failed(t)
-            t.result = "move " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")"
-            return "finish"
+            local text = "move " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")"
+            -- The attack was made: the turn counts, and the retreat that failed is said beside it.
+            if plan.dropped_at then text = dropped() .. " but the retreat failed: " .. text end
+            return recover.failed(t, M.name, text, plan.move)
         end
         return {
             initial = "approach",
@@ -119,6 +151,9 @@ function M.evaluator(turn)
                         local ok, why = ai.use(t.worm, M.weapon)
                         if ok then
                             plan.dropped_at = { x = math.floor(t.worm.x), y = math.floor(t.worm.y) }
+                            -- Set now, since the turn may end before the retreat does.
+                            t.ok = true
+                            t.result = dropped() .. " but the turn ended before the retreat did"
                             return "watch"
                         end
                         plan.tries = plan.tries + 1
@@ -137,9 +172,7 @@ function M.evaluator(turn)
                         if plan.move.running then return end
                         if plan.move.status ~= "done" then return failed(t) end
                         if plan.dropped_at then
-                            t.ok = true
-                            t.result = string.format("dropped %s at %d,%d (%d px across from worm %d, sideways speed %.2f) and reached the spot", M.weapon, plan.dropped_at.x, plan.dropped_at.y,
-                                math.floor(math.abs(plan.dropped_at.x - plan.target.x)), plan.target.id, plan.drop_speed or 0)
+                            t.result = dropped() .. " and reached the spot"
                         else
                             t.result = "reached the spot, but the drop was refused (" .. tostring(plan.refused) .. ")"
                         end

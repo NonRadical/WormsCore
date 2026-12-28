@@ -232,6 +232,16 @@ int WeaponsStopDigging(lua_State* L) {
     return 1;
 }
 
+//ai.collect(worm): marks the worm with the turn as having had input, as any key press does, so the game collects the crates in its reach; false when it has no turn.
+//A worm that came down on a crate rests on it otherwise, with no ground under it in the nav data.
+int WeaponsCollect(lua_State* L) {
+    BYTE* Worm = WormById(ToWormId(L, 1));
+    bool bActive = Worm && Field<int>(Worm, Game::WormTurn);
+    if (bActive) Field<int>(Worm, Game::WormHadInput) = 1;
+    lua_pushboolean(L, bActive);
+    return 1;
+}
+
 //ai.usable_in_flight(weapon): whether a worm in flight may use it.
 int WeaponsUsableInFlight(lua_State* L) {
     lua_pushboolean(L, UsableInFlight(ToWeapon(L, 1)));
@@ -261,6 +271,6 @@ void WeaponsReset() {
 }
 
 void OpenWeapons(lua_State* L) {
-    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"teleport", WeaponsTeleport}, {"target", WeaponsTarget}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"can_use", WeaponsCanUse}, {"teleport", WeaponsTeleport}, {"target", WeaponsTarget}, {"use", WeaponsUse}, {"is_using", WeaponsIsUsing}, {"is_digging", WeaponsIsDigging}, {"stop_digging", WeaponsStopDigging}, {"collect", WeaponsCollect}, {"usable_in_flight", WeaponsUsableInFlight}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }

@@ -4,6 +4,7 @@
 -- the turn clock stands still meanwhile and fire pressed again stops it.
 
 local pause = require("pause")
+local recover = require("recover")
 local scoring = require("scoring")
 local worms = require("worms")
 
@@ -11,6 +12,10 @@ local M = { name = "drill" }
 
 M.weapon = "pneumatic_drill"
 M.min_below = 40    -- Pixels the enemy must be below the worm for a shaft to be worth it.
+M.across_share = 1   -- The enemy may be this many times as far across as it is below: past that it is not below but beside.
+M.full_gain = 100   -- Pixels nearer the enemy at which a shaft is worth the most.
+M.least = 0.15      -- What a shaft that only just gains is worth,
+M.most = 0.5        -- and one that gains the full distance.
 M.walk_share = 0.5  -- Part of the turn time left the walk to the drilling spot may take.
 M.starts = 40       -- The reachable spots nearest to the enemy's column that are tried.
 M.per_frame = 4     -- Spots rated in one frame.
@@ -63,7 +68,7 @@ local function shaft(from, want)
     depth = math.min(depth, want)
     if depth < M.min_dug then return nil, why or "short" end
     for down = 0, depth, 15 do
-        if nav.obstacle_near({ x = x, y = from.y + down }, "oil_drum", M.drum_clear) then return nil, "drum" end
+        if scoring.explosive_near({ x = x, y = from.y + down }, M.drum_clear + 10) then return nil, "drum" end
     end
     return depth
 end
@@ -78,7 +83,8 @@ function M.evaluator(turn)
         local enemy, away
         for _, other in ipairs(turn.enemies) do
             local d = scoring.distance(other, worm)
-            if other.y - worm.y >= M.min_below and (not away or d < away) then enemy, away = other, d end
+            local below = other.y - worm.y
+            if below >= M.min_below and math.abs(other.x - worm.x) <= below * M.across_share and (not away or d < away) then enemy, away = other, d end
         end
         if not enemy then
             self.quiet = true
@@ -91,8 +97,7 @@ function M.evaluator(turn)
         if here then starts[#starts + 1] = here end
         table.sort(starts, function(a, b) return math.abs(a.x - enemy.x) < math.abs(b.x - enemy.x) end)
         self.reach, self.enemy, self.near = reach, enemy, away
-        local traits = turn.profile and turn.profile.traits
-        self.allies = traits and traits.friendly_fire == 0 and {} or worms.allies(turn.worm)
+        self.allies = worms.allies(turn.worm)
         self.starts, self.next, self.left, self.why = starts, 1, nil, {}
         self.info = { enemy = enemy, near = away, starts = starts }
         return nil
@@ -105,11 +110,11 @@ function M.evaluator(turn)
             local from = self.starts[i]
             local depth, why
             if math.abs(from.x - enemy.x) < M.beside then why = "beside"
-            elseif enemy.y - from.y < M.min_below then why = "no_gain"
+            elseif enemy.y - from.y < M.min_below or math.abs(from.x - enemy.x) > (enemy.y - from.y) * M.across_share then why = "no_gain"
             else depth, why = shaft(from, math.floor(enemy.y - from.y)) end
             -- A shaft that starts by a team mate, or passes one on the way down, is no plan at all.
             for _, ally in ipairs(depth and self.allies or {}) do
-                if math.abs(ally.x - from.x) < M.ally_clear and ally.y > from.y - M.ally_above and ally.y < from.y + depth + M.ally_above then depth, why = nil, "ally" end
+                if depth and math.abs(ally.x - from.x) < M.ally_clear and ally.y > from.y - M.ally_above and ally.y < from.y + depth + M.ally_above then depth, why = nil, "ally" end
             end
             if depth then
                 local left = scoring.distance({ x = from.x, y = from.y + depth }, enemy)
@@ -137,7 +142,8 @@ function M.evaluator(turn)
         self.info.from, self.info.depth, self.info.left = plan.from, plan.depth, self.left
         self.note = string.format("%s %d,%d, then drill down %d px toward worm %d, %d px left of %d", plan.stay and "from" or "walk to", plan.from.x, plan.from.y, plan.depth, enemy.id,
             math.floor(self.left), math.floor(self.near))
-        return 0.5
+        -- A shaft is worth the share of the way to the enemy it closes.
+        return M.least + (M.most - M.least) * math.min(1, (self.near - self.left) / M.full_gain)
     end
 
     function E:build()
@@ -154,7 +160,7 @@ function M.evaluator(turn)
                     enter = function() if not plan.stay then plan.move = plan.reach.ground:move_to(plan.from, { within = 1 }) end end,
                     update = function(t)
                         if not plan.move or plan.move.status == "done" then return "ready" end
-                        if not plan.move.running then return failed(t, "walk to the drilling spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")") end
+                        if not plan.move.running then return recover.failed(t, M.name, "walk to the drilling spot " .. plan.move.status .. " (" .. tostring(plan.move.reason) .. ")", plan.move) end
                     end,
                 },
                 ready = pause.state(pause.before_action, "start"),

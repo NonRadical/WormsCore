@@ -4,6 +4,7 @@
 -- evaluate() is called once a frame until it returns a number, so one that has more to do than fits a frame returns nil and goes on at the next call.
 
 local profiles = require("profiles")
+local recover = require("recover")
 local scoring = require("scoring")
 
 local M = { name = "jetpack" }
@@ -52,7 +53,8 @@ function M.evaluator(turn)
                         local move = plan.move
                         if move.running then return end
                         t.ok = move.status == "done"
-                        t.result = t.ok and "landed on the spot" or ("move " .. move.status .. " (" .. tostring(move.reason) .. ")")
+                        if not t.ok then return recover.failed(t, M.name, "move " .. move.status .. " (" .. tostring(move.reason) .. ")", move) end
+                        t.result = "landed on the spot"
                         return "finish"
                     end,
                 },

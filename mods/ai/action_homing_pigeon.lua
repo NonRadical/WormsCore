@@ -6,5 +6,5 @@ return require("shooter").action({
     weapon = "homing_pigeon",
     homing = true,
     hurts_within = 50,
-    keep_clear = 90,
+    keep_clear = 152, -- The blast costs health out to 2 * (damage + 2) px: damage 75.
 })

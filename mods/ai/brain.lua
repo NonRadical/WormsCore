@@ -15,18 +15,21 @@ local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
 M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_magic_bullet"), require("action_homing_missile"), require("action_homing_pigeon"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
-    require("action_teleport"), require("action_blast") }
+    require("action_teleport"), require("action_blast"), require("action_clear") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
 -- The last three are the ways through land for a worm with no shot and no walk: the torch across, the drill down, and the bazooka when neither will do.
 -- Crates come before anything that ends the turn: the walk to one leaves the rest of the turn to be planned again.
 -- The teleport is for a worm that cannot shoot, walk nearer or dig: a better place to stand, at the cost of the turn.
-M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08 }
+M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08, clear = 0.07 }
 -- The ways to move with no attack, kept in every weapon-only test mode so a worm with no use for the weapon does not sit still.
 M.reposition = { jetpack = 0.4, advance = 0.3, teleport = 0.1 }
 M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
 
 M.settle_frames = 25 -- Frames a worm is left alone at the start of its turn.
+M.fall_back_share = 0.8 -- Part of the time left a fall back after a failed move may take.
+M.fall_back_step = 8    -- Pixels between the spots looked at for it.
+M.fall_back_wait = 60   -- Frames it waits for the worm to stand and the nav data.
 M.verbose = true     -- Also log every change of state.
 
 local count = 0
@@ -43,7 +46,9 @@ function M.preference(worm, action)
     -- "wkai=allytest" puts a team mate by the worm and allows only the torch and the drill.
     if ai.arg("wkai") == "allytest" then return ({ tunnel = 0.2, drill = 0.19 })[action.name] or 0 end
     -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
-    if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08 })[action.name] or 0 end
+    if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08, clear = 0.07 })[action.name] or 0 end
+    -- "wkai=brain-clear" tests the guns as digging tools: a gun is handed out each turn and nothing else is used but the moves.
+    if ai.arg("wkai") == "brain-clear" then return action.name == "clear" and 1 or M.reposition[action.name] or 0 end
     -- "wkai=brain-crates" puts crates in the worm's reach and uses nothing but the walk to them; "wkai=brain-teleport" hands out a teleport and uses nothing else.
     if ai.arg("wkai") == "brain-crates" then return action.name == "crates" and 1 or M.reposition[action.name] or 0 end
     if ai.arg("wkai") == "brain-teleport" then return action.name == "teleport" and 1 or M.reposition[action.name] or 0 end
@@ -64,6 +69,8 @@ local function candidates(t)
     for _, action in ipairs(M.actions) do
         local preference = scoring.clamp(M.preference(t.worm, action))
         local usable, why = action.usable(t)
+        -- An action whose move failed earlier in the turn is not tried again in it.
+        if usable and t.gave_up and t.gave_up[action.name] then usable, why = false, "given up earlier this turn" end
         if usable and preference > 0 then list[#list + 1] = { action = action, preference = preference }
         else say(string.format("turn %d: %s left out: %s", t.number, action.name, usable and "no preference for it" or tostring(why))) end
     end
@@ -104,7 +111,11 @@ local base = {
     await_ready = {
         parent = "turn",
         -- Entered again after a walk that only brought the worm nearer: the rest of the turn is planned from there.
-        enter = function(t) t.waited, t.think_until = 0, nil end,
+        -- The worm is marked as having had input, as a player's first key press does: one resting on a crate collects it and drops to the ground before anything is planned.
+        enter = function(t)
+            t.waited, t.think_until = 0, nil
+            ai.collect(t.worm)
+        end,
         update = function(t)
             t.waited = t.waited + 1
             if not t.think_until then
@@ -154,6 +165,31 @@ local base = {
 
     -- The chosen action's states are added here by planning.
     execute = { parent = "turn" },
+
+    -- After a failed move with little time left: the worm goes to the best cover it can still get to, then the turn ends.
+    fall_back = {
+        parent = "turn",
+        enter = function(t) t.fall_back, t.fall_waited = nil, 0 end,
+        update = function(t)
+            if t.fall_back then
+                if t.fall_back.running then return end
+                t.result = string.format("%s; fell back to %d,%d: %s", tostring(t.result), t.fall_spot.x, t.fall_spot.y, t.fall_back.status)
+                return "finish"
+            end
+            t.fall_waited = t.fall_waited + 1
+            local left = ai.turn_status():time_remaining() or 0
+            if left <= 0 or t.fall_waited > M.fall_back_wait then return "finish" end
+            if not nav.ready() then return end
+            local reach = nav.reach(t.worm, { seconds = left * M.fall_back_share })
+            local spot = scoring.best(reach.ground:spots(M.fall_back_step), worms.enemies(t.worm))
+            if not spot or scoring.distance(spot, t.worm) < 4 then
+                t.result = tostring(t.result) .. "; no better place to fall back to"
+                return "finish"
+            end
+            t.fall_spot, t.fall_back = spot, reach.ground:move_to(spot)
+            say(string.format("turn %d: falling back to %d,%d with %.1f s left", t.number, spot.x, spot.y, left))
+        end,
+    },
 
     -- Ends the turn: a worm that used no weapon skips its go, one that did has its retreat time running.
     finish = {

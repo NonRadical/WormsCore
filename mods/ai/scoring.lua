@@ -4,9 +4,9 @@ local M = {}
 
 M.far_enough = 250     -- Pixels from the nearest enemy past which more distance adds nothing.
 M.distance_share = 0.25 -- What being far_enough from every enemy is worth; the rest, the larger part, is for a spot no enemy has a straight line to.
-M.blast_radius = 110   -- Pixels from a dynamite that count as in its blast.
-M.drum_risk = 60       -- Pixels from an oil drum within which a spot is risky: one hit on the drum burns whoever stands there.
-M.drum_penalty = 0.5   -- Share of its score a spot right beside a drum loses; less the further off, nothing at drum_risk.
+M.blast_radius = 152   -- Pixels from a dynamite that cost health: 2 * (damage + 2), damage 75.
+M.drum_risk = 60       -- Pixels from an oil drum or a mine within which a spot is risky: one hit on it burns or blasts whoever stands there.
+M.drum_penalty = 0.5   -- Share of its score a spot right beside one loses; less the further off, nothing at drum_risk.
 
 function M.clamp(value)
     return math.max(0, math.min(1, value))
@@ -18,10 +18,34 @@ local function distance(a, b)
 end
 M.distance = distance
 
--- How much an oil drum threatens a spot: 1 right beside one, 0 at drum_risk pixels or with none about.
+-- The oil drums and mines of the map, as positions; listed once a frame (brain.lua calls M.fresh).
+function M.explosives()
+    if M.listed then return M.listed end
+    local list = {}
+    for _, drum in ipairs(wa.oil.all()) do list[#list + 1] = { x = drum.x, y = drum.y, kind = "drum" } end
+    for _, mine in ipairs(wa.mines.all()) do list[#list + 1] = { x = mine.x, y = mine.y, kind = "mine" } end
+    M.listed = list
+    return list
+end
+
+function M.fresh()
+    M.listed = nil
+end
+
+-- The nearest oil drum or mine within some pixels of a position, and how far it is.
+function M.explosive_near(pos, within)
+    local best, away
+    for _, thing in ipairs(M.explosives()) do
+        local d = distance(thing, pos)
+        if d <= within and (not away or d < away) then best, away = thing, d end
+    end
+    return best, away
+end
+
+-- How much an oil drum or a mine threatens a spot: 1 right beside one, 0 at drum_risk pixels or with none about.
 function M.drum_danger(spot)
-    local drum, away = nav.obstacle_near(spot, "oil_drum", M.drum_risk)
-    return drum and 1 - away / M.drum_risk or 0
+    local thing, away = M.explosive_near(spot, M.drum_risk)
+    return thing and 1 - away / M.drum_risk or 0
 end
 
 function M.spot(spot, enemies)

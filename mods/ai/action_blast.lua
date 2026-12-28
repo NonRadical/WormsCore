@@ -6,7 +6,7 @@ return require("shooter").action({
     weapon = "bazooka",
     spots_per_frame = 4, -- A shell is quick to work out.
     hurts_within = 45,
-    keep_clear = 100, -- Pixels the worm and its team keep from where the shell goes off.
+    keep_clear = 102, -- The blast costs health out to 2 * (damage + 2) px: damage 50.
     blast = true,     -- A shell that only breaks land counts.
     ground_only = true, -- No flight is spent on a hole.
     min_gain = 40,    -- Pixels nearer to the enemy than the worm stands the hole must be.
