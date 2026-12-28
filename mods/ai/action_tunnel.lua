@@ -67,9 +67,11 @@ function M.usable(turn)
     return true
 end
 
--- The team mates a worm keeps its digging away from: every worm looks, a dim one too.
+-- The worms a dig keeps away from: team mates, and enemies too, since the torch is for getting to an enemy and not for burning it.
 local function allies_minded(turn)
-    return worms.allies(turn.worm)
+    local list = worms.allies(turn.worm)
+    for _, enemy in ipairs(worms.enemies(turn.worm)) do list[#list + 1] = enemy end
+    return list
 end
 
 -- Whether the torch can get from a spot to the goal: the steepest it climbs or sinks must arrive by the goal's height; nil and the reason when not.
@@ -103,7 +105,7 @@ M.reasons = {
     below = "the goal is lower than the torch can dig down to",
     astray = "the dig would end where the torch cannot go on to the goal",
     perch = "the spot rests on a worm or drum, not on land",
-    ally = "a team mate is in the torch's way",
+    ally = "a worm is in the torch's way",
     air = "the torch would go out at once, with no floor left under the worm",
     open = "the way is open: the torch would dig through next to no land",
     blocked = "the worm would not fit where the torch moves it",

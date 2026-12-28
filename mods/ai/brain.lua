@@ -14,14 +14,14 @@ local telemetry = require("telemetry")
 local M = {}
 
 -- Actions planning chooses from. To add one: a module like these, a line here and a preference below.
-M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_magic_bullet"), require("action_homing_missile"), require("action_homing_pigeon"), require("action_jetpack_attack"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
+M.actions = { require("action_crates"), require("action_bazooka"), require("action_grenade"), require("action_magic_bullet"), require("action_homing_missile"), require("action_homing_pigeon"), require("action_jetpack_attack"), require("action_close"), require("action_jetpack"), require("action_advance"), require("action_tunnel"), require("action_drill"),
     require("action_teleport"), require("action_blast"), require("action_clear") }
 
 -- How much a worm likes each action, from 0 to 1; an action left out is never used.
 -- The last three are the ways through land for a worm with no shot and no walk: the torch across, the drill down, and the bazooka when neither will do.
 -- Crates come before anything that ends the turn: the walk to one leaves the rest of the turn to be planned again.
 -- The teleport is for a worm that cannot shoot, walk nearer or dig: a better place to stand, at the cost of the turn.
-M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84, jetpack_attack = 0.8, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08, clear = 0.07 }
+M.preferences = { crates = 0.95, bazooka = 1.0, grenade = 0.9, magic_bullet = 0.88, homing_missile = 0.86, homing_pigeon = 0.84, jetpack_attack = 0.8, close = 0.75, jetpack = 0.4, advance = 0.3, tunnel = 0.2, drill = 0.19, teleport = 0.1, blast = 0.08, clear = 0.07 }
 -- The ways to move with no attack, kept in every weapon-only test mode so a worm with no use for the weapon does not sit still.
 M.reposition = { jetpack = 0.4, advance = 0.3, teleport = 0.1 }
 M.idle_turns_end = 6 -- The tunnel test leaves the match after this many turns in a row with nothing to dig.
@@ -48,6 +48,8 @@ function M.preference(worm, action)
     -- "wkai=brain-dig" tests the ways through land: no shots at worms, no flying, and a drill is handed out.
     if ai.arg("wkai") == "brain-dig" then return ({ advance = 0.3, tunnel = 0.2, drill = 0.19, blast = 0.08, clear = 0.07 })[action.name] or 0 end
     -- "wkai=brain-clear" tests the guns as digging tools: a gun is handed out each turn and nothing else is used but the moves.
+    -- "wkai=brain-melee" tests the close-range attacks: one of the weapons is handed out each turn and nothing else is used but the moves.
+    if ai.arg("wkai") == "brain-melee" or ai.arg("wkai") == "closetest" then return action.name == "close" and 1 or M.reposition[action.name] or 0 end
     if ai.arg("wkai") == "brain-clear" then return action.name == "clear" and 1 or M.reposition[action.name] or 0 end
     -- "wkai=brain-crates" puts crates in the worm's reach and uses nothing but the walk to them; "wkai=brain-teleport" hands out a teleport and uses nothing else.
     if ai.arg("wkai") == "brain-crates" then return action.name == "crates" and 1 or M.reposition[action.name] or 0 end

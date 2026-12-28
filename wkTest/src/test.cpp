@@ -833,6 +833,32 @@ namespace {
 BOOL WINAPI QuietMessageBeep(UINT) { return TRUE; }
 BOOL WINAPI QuietFlashWindow(HWND, BOOL) { return FALSE; }
 
+//A test launch does not take the keyboard from the program in front: its windows come up without being activated.
+//The player can still bring the game forward with the mouse or the task switcher.
+int FocusRefused = 0;
+
+bool PlayerSwitching() {
+    const int Keys[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_MENU, VK_LWIN, VK_RWIN};
+    for (int Key : Keys)
+        if (GetAsyncKeyState(Key) & 0x8000) return true;
+    return false;
+}
+
+LRESULT CALLBACK KeepFocusAway(int Code, WPARAM WParam, LPARAM LParam) {
+    if (Code == HCBT_ACTIVATE || Code == HCBT_SETFOCUS) {
+        HWND Front = GetForegroundWindow();
+        DWORD Owner = 0;
+        if (Front) GetWindowThreadProcessId(Front, &Owner);
+        const bool bMouse = Code == HCBT_ACTIVATE && LParam && reinterpret_cast<CBTACTIVATESTRUCT*>(LParam)->fMouse;
+        //Another program is in front and the player did nothing to change that.
+        if (Front && Owner != GetCurrentProcessId() && !bMouse && !PlayerSwitching()) {
+            if (++FocusRefused <= 5) Logf("focus: activation refused, another program is in front");
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, Code, WParam, LParam);
+}
+
 void Install(HMODULE Self) {
     GetModuleFileNameA(Self, LogPath, MAX_PATH);
     if (char* Dot = strrchr(LogPath, '.')) strcpy_s(Dot, LogPath + MAX_PATH - Dot, ".log");
@@ -877,6 +903,7 @@ void Install(HMODULE Self) {
     void* Unused = nullptr;
     PatchImport(Wa, "USER32.dll", "MessageBeep", &QuietMessageBeep, &Unused);
     PatchImport(Wa, "USER32.dll", "FlashWindow", &QuietFlashWindow, &Unused);
+    if (!Argument("wkfocus", Value, sizeof(Value)) || atoi(Value) == 0) SetWindowsHookExA(WH_CBT, &KeepFocusAway, nullptr, GetCurrentThreadId());
 }
 }
 

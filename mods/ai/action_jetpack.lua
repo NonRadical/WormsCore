@@ -28,6 +28,11 @@ function M.evaluator(turn)
         local spot, score = scoring.best(reach.air:spots(8), turn.enemies)
         if not spot then
             self.note = "nothing to fly to"
+            -- A worm with a jet pack and nowhere at all to fly is kept with its land for study, once a turn.
+            if ai.repro and not turn.no_flight_kept then
+                turn.no_flight_kept = true
+                ai.repro("jetpack_nothing", { worm = worm, enemies = turn.enemies, fuel_scale = flying.fuel_scale, ground_spots = #reach.ground:spots(8), stand = nav.stand(worm) or false })
+            end
             return 0
         end
         local gain = score - scoring.spot({ x = worm.x, y = worm.y }, turn.enemies)
