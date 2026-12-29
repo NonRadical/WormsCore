@@ -31,7 +31,7 @@ struct FHazard {
     bool operator==(const FHazard& O) const { return X == O.X && Y == O.Y && Rx == O.Rx && Ry == O.Ry && bDiamond == O.bDiamond; }
 };
 
-//The box of a worm or oil drum stamped into the land.
+//The box of a worm or mine stamped into the land.
 struct FSolidBox { int Left, Top, Right, Bottom; };
 
 //Movement constants, in WA's units (16.16 fixed point where noted).

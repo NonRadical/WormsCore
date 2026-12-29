@@ -13,6 +13,9 @@ M.ledge_penalty = 0.8  -- Share of its score a spot right at one loses.
 M.ledge_slope = 0.6    -- Share of the distance that stops counting on ground as steep as 45 degrees down to the ledge: a worm slides there.
 M.ledge_fall = 0.8     -- What a fall that hurts counts against one into the water.
 M.ledge_all = 0.5      -- With every spot at least this risky, the one furthest from a ledge is taken whatever else it is worth.
+M.crowd_risk = 100     -- Pixels from a team mate within which a spot is risky: one blast (a bazooka's reaches 104 px) hurts both.
+M.crowd_penalty = 0.6  -- Share of its score a spot right beside a team mate loses; less the further off, nothing at crowd_risk.
+M.mates = {}           -- The other worms of the team of the worm with the turn (brain.lua sets it when it plans).
 
 function M.clamp(value)
     return math.max(0, math.min(1, value))
@@ -75,6 +78,20 @@ function M.ledge_danger(spot)
     return worst
 end
 
+-- How much standing by a team mate threatens a spot: 1 on top of one, 0 at crowd_risk pixels or with none about.
+function M.crowd_danger(spot)
+    local worst = 0
+    for _, mate in ipairs(M.mates) do
+        if mate.hp > 0 then worst = math.max(worst, 1 - distance(spot, mate) / M.crowd_risk) end
+    end
+    return M.clamp(worst)
+end
+
+-- The worst of what threatens a spot whatever the enemies do: a ledge, a drum or mine, a team mate close by.
+function M.danger(spot)
+    return math.max(M.ledge_danger(spot), M.drum_danger(spot), M.crowd_danger(spot))
+end
+
 function M.spot(spot, enemies)
     local nearest, seen = M.far_enough, false
     for _, enemy in ipairs(enemies) do
@@ -83,7 +100,7 @@ function M.spot(spot, enemies)
     end
     local score = nearest / M.far_enough * M.distance_share + (seen and 0 or 1 - M.distance_share)
     local danger = M.ledge_danger(spot)
-    return score * (1 - M.drum_penalty * M.drum_danger(spot)) * (1 - M.ledge_penalty * danger), danger
+    return score * (1 - M.drum_penalty * M.drum_danger(spot)) * (1 - M.crowd_penalty * M.crowd_danger(spot)) * (1 - M.ledge_penalty * danger), danger
 end
 
 -- The best spot of a list, with its score; `allow(spot)` (optional) leaves spots out.

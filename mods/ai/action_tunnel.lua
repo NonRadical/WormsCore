@@ -59,6 +59,7 @@ M.min_distance = 50  -- Pixels: with the floor round the enemy nearer than this,
 M.direct_min = 14    -- Pixels across from the enemy under which there is nothing left to dig.
 M.max_rise = 0.36    -- The steepest the torch is aimed, as rise over run (20 degrees).
 M.max_frames = 300   -- The dig is given up after this long.
+M.taken_near = 90    -- Pixels from a team mate in the middle of its own tunnel within which no other worm starts a dig: it would walk the tunnel and find the mate in its way.
 
 function M.usable(turn)
     if (turn.free_torch or ai.arg("wkai") == "allytest") and turn.worm:ammo(M.weapon) == 0 then turn.worm:ammo(M.weapon, { set = 1 }) end
@@ -106,6 +107,7 @@ M.reasons = {
     astray = "the dig would end where the torch cannot go on to the goal",
     perch = "the spot rests on a worm or drum, not on land",
     ally = "a worm is in the torch's way",
+    taken = "a team mate is digging a tunnel there",
     air = "the torch would go out at once, with no floor left under the worm",
     open = "the way is open: the torch would dig through next to no land",
     blocked = "the worm would not fit where the torch moves it",
@@ -216,6 +218,16 @@ local function unfinished(worm, enemies)
     return kept, enemy
 end
 
+-- The team mates that sit at the end of a tunnel of their own, still being dug.
+local function diggers(worm)
+    local list = {}
+    for _, mate in ipairs(worms.allies(worm)) do
+        local kept = M.plans[mate.id]
+        if kept and mate.hp > 0 and scoring.distance(kept.ends, mate) <= M.momentum_near then list[#list + 1] = mate end
+    end
+    return list
+end
+
 function M.evaluator(turn)
     local E = { plan = nil, note = "" }
 
@@ -275,8 +287,13 @@ function M.evaluator(turn)
         self.why = {}
         local across = self.direct and M.direct_min or M.min_across
         local able = {}
+        local digging = diggers(worm)
         for _, s in ipairs(starts) do
             local ok, why = in_reach(s, goal, across)
+            -- A team mate's tunnel is left to the mate.
+            for _, mate in ipairs(digging) do
+                if scoring.distance(mate, s) < M.taken_near then ok, why = nil, "taken" end
+            end
             if ok then able[#able + 1] = s else self.why[why] = (self.why[why] or 0) + 1 end
         end
         self.tried = #starts
@@ -320,7 +337,7 @@ function M.evaluator(turn)
         if not plan then
             -- The commonest reason among the spots tried says what kind of place this is.
             local most
-            local names = { "air", "open", "across", "above", "below", "astray", "drop", "blocked", "drum", "perch", "ally", "no_gain", "no_model" }
+            local names = { "air", "open", "across", "above", "below", "astray", "drop", "blocked", "drum", "perch", "ally", "taken", "no_gain", "no_model" }
             for _, name in ipairs(names) do
                 if self.why[name] and (not most or self.why[name] > self.why[most]) then most = name end
             end

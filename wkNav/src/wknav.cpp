@@ -531,7 +531,8 @@ void StartBuild(const FView& V, std::shared_ptr<const FBuilt> Previous) {
         Stamp(O, Job->Bits.data() + SkyBytes(*Job), V.Stride, V.W, V.H, V.Bpp);
         Job->Stamped.push_back(Describe(O));
         const FWkNavObstacle& Box = Job->Stamped.back();
-        Job->Rules.Solids.push_back({Box.Left, Box.Top, Box.Right, Box.Bottom});
+        //An oil drum holds a worm as land does, so jumps may end on one.
+        if (Box.Kind != WkNavKindOilDrum) Job->Rules.Solids.push_back({Box.Left, Box.Top, Box.Right, Box.Bottom});
     }
     //Kept with a negative kind for the records: seen, not stamped.
     for (int I = 0; I < V.PassedCount; ++I) Job->Stamped.push_back(V.Passed[I].Shape ? Describe(V.Passed[I]) : FWkNavObstacle{V.Passed[I].Kind, V.Passed[I].X, V.Passed[I].Y, 0, V.Passed[I].X, V.Passed[I].Y, V.Passed[I].X, V.Passed[I].Y});

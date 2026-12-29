@@ -135,6 +135,7 @@ local base = {
         parent = "turn",
         enter = function(t)
             t.enemies = worms.enemies(t.worm)
+            scoring.mates = worms.allies(t.worm)
             t.candidates, t.next, t.best = candidates(t), 1, nil
             t.notes, t.problem = {}, false
             t.plan_ms, t.plan_frames, t.plan_worst_ms = 0, 0, 0
@@ -206,6 +207,8 @@ local base = {
             -- Where the worm stands at the end, when that is by a ledge that hurts or drowns.
             local danger = nav.ready() and scoring.ledge_danger(t.worm) or 0
             if danger > 0 then say(string.format("turn %d: ends %d,%d by a dangerous ledge (danger %.2f)", t.number, math.floor(t.worm.x), math.floor(t.worm.y), danger)) end
+            local crowd = scoring.crowd_danger(t.worm)
+            if crowd > 0 then say(string.format("turn %d: ends %d,%d near a team mate (danger %.2f)", t.number, math.floor(t.worm.x), math.floor(t.worm.y), crowd)) end
             -- A turn that failed, or that found nothing to do for a reason worth a look, is kept with its land for study.
             if ai.repro and (t.action and not t.ok or not t.action and t.problem) then
                 ai.repro(t.action and "brain_fail" or "brain_idle", { turn = t.number, worm = t.worm, start = t.start, action = t.action, result = tostring(t.result),

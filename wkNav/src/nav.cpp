@@ -260,15 +260,19 @@ void FMap::AddLedges() {
             const int Dir = Side ? 1 : -1;
             const int X0 = Dir < 0 ? P.X0 : P.X0 + P.Count - 1, Y0 = PlatformY(P, X0);
             int X1 = X0, Y1 = Y0;
-            if (Walk(X1, Y1, Dir) != -1) continue;
+            const int Step = Walk(X1, Y1, Dir);
+            if (Step == 0) continue;
+            //Ground that runs on down to the water is an edge as well: the next step is too near it.
+            const bool bShore = Step == 1;
+            if (bShore && (P.bWet || !(Cell(X1, Y1) & ECell::Wet))) continue;
             const int Floor = std::min(H, Rules.WaterY);
-            while (Y1 < Floor && IsFree(X1, Y1 + 1)) ++Y1;
-            const bool bWater = X1 < 0 || X1 >= W || Y1 >= Floor || Y1 + BodyUnder >= Rules.WaterY;
+            while (!bShore && Y1 < Floor && IsFree(X1, Y1 + 1)) ++Y1;
+            const bool bWater = bShore || X1 < 0 || X1 >= W || Y1 >= Floor || Y1 + BodyUnder >= Rules.WaterY;
             FLedge L;
             L.X = static_cast<int16_t>(X0);
             L.Y = static_cast<int16_t>(Y0);
             L.LandX = static_cast<int16_t>(X1);
-            L.LandY = static_cast<int16_t>(bWater ? std::min(Floor, Rules.WaterY) : Y1);
+            L.LandY = static_cast<int16_t>(bShore ? Y1 : bWater ? std::min(Floor, Rules.WaterY) : Y1);
             L.Platform = Id;
             L.Dir = static_cast<int8_t>(Dir);
             L.Kind = bWater ? ELedge::Water : Y1 - Y0 <= MaxFall ? ELedge::Drop : ELedge::Fall;
