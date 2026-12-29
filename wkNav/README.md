@@ -9,7 +9,7 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 - **Links:** one-way moves between platforms: step, drop, jump, high jump, backflip, drops high enough to hurt (`ELinkKind::LethalFall`) and the same drops taken under a parachute (`ELinkKind::Parachute`, landing where the wind carries the worm; `FMap::SetWind` makes them again for a new wind).
 - **Edges and areas:** platforms simplified into straight stretches, and groups of platforms a worm can move between both ways. These are for decision making; moves are always checked on the cells.
 - **Air mesh:** the space a flying worm fits in, cut into rectangles with portals between them.
-- **Queries:** `Nav::Reach` (ground), `Nav::Fly` and `Nav::FlyPath` (jet pack), `Nav::Access` (both, as lists of areas with cost and arrival time).
+- **Queries:** `Nav::Reach` (ground), `Nav::Fly` and `Nav::FlyPath` (jet pack; a flight takes off straight up to the first clear air, or up to 16 px to the side when land is over the worm), `Nav::Access` (both, as lists of areas with cost and arrival time).
 - **Sight:** `Nav::Sees` (is the straight line between two worm positions free of land) and `Nav::Exposure` (which parts of a worm's reachable ground enemies can see).
 
 ## How it works

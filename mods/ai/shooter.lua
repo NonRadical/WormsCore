@@ -26,7 +26,8 @@ M.use_tries = 25       -- Frames the weapon is tried for.
 M.trace = false        -- Log every frame of the shot.
 -- What became of a shot tried from a firing spot, as the notes name it.
 M.reasons = { no_flight = "with no flight that stays on the map", misses = "going off too far from the target", too_close = "going off too near the shooter",
-    ally = "going off by a team mate", late = "spots too far to get to" }
+    ally = "going off by a team mate", late = "spots too far to get to", crowded = "with another worm on the shooter" }
+M.crowd_x, M.crowd_y = 9, 14 -- Another worm this near the shooter across and up or down overlaps it: what is fired goes off on it at once.
 M.solve_ms, M.solves = 0, 0 -- Time spent in ai.shot and the number of calls, for the log.
 M.verbose = true       -- Log where each shot was last seen against where it was planned to go off.
 
@@ -99,6 +100,14 @@ local function nearest(list, to, count)
     return sorted
 end
 
+-- Whether another worm's body overlaps a worm standing at a place.
+local function crowded(from, worm)
+    for _, other in ipairs(wa.worms.all()) do
+        if (not worm or other.id ~= worm.id) and math.abs(other.x - from.x) < M.crowd_x and math.abs(other.y - from.y) < M.crowd_y then return true end
+    end
+    return false
+end
+
 local function near_any(list, to, within)
     for _, item in ipairs(list) do
         if scoring.distance(item, to) < within then return true end
@@ -123,6 +132,7 @@ function M.action(config)
         local mind = turn.mind or profiles.mind(turn, config.skill)
         -- A worm with no foresight does not pick its shots for how they hold up under its own aim error.
         local foreseen = mind.traits.foresight > 0 and mind.aim_error or nil
+        local packed = crowded(from, turn.worm)
         for _, target in ipairs(nearest(turn.enemies, from, M.max_targets)) do
             local started = ai.clock_ms()
             -- A shell fired to dig is rated by its miss alone.
@@ -131,10 +141,11 @@ function M.action(config)
             local shot
             -- A worm that does not think hard takes a rough solve: a few flights, or a single guess.
             local fast = mind.traits.solver
-            if config.homing then shot = ai.homing_shot(from, target, { weapon = config.weapon, rate = rate, fast = fast })
+            if packed then shot = nil
+            elseif config.homing then shot = ai.homing_shot(from, target, { weapon = config.weapon, rate = rate, fast = fast })
             else shot = ai.shot(from, target, { weapon = config.weapon, wind = wa.world.wind(), error = foreseen, rate = rate, fast = fast }) end
             M.solve_ms, M.solves = M.solve_ms + ai.clock_ms() - started, M.solves + 1
-            local why = "no_flight"
+            local why = packed and "crowded" or "no_flight"
             if shot then
                 -- A shot that passes close by land on its way is worth less: the real one may clip it.
                 -- The profile's own value of the shot; a shell fired to dig has none.
@@ -221,7 +232,7 @@ function M.action(config)
             if not plan then
                 -- What became of the shots tried says why: mostly out of range, behind land, or too near to be safe.
                 local parts = {}
-                for _, name in ipairs({ "no_flight", "misses", "too_close", "ally", "late" }) do
+                for _, name in ipairs({ "no_flight", "misses", "too_close", "ally", "late", "crowded" }) do
                     if self.why[name] then parts[#parts + 1] = string.format("%d %s", self.why[name], M.reasons[name]) end
                 end
                 self.info.why = self.why
@@ -280,9 +291,9 @@ function M.action(config)
                             if not plan.fired_shot then
                                 -- A throw starts at the worm's exact place, and a part of a pixel there changes where it bounces.
                                 plan.exact = { x = t.worm.x, y = t.worm.y }
-                                local found = aim(plan.exact, { enemies = { target_now() }, allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) })
+                                local found = aim(plan.exact, { worm = t.worm, enemies = { target_now() }, allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) })
                                 -- The plan was made for the spot's pixel, and the part of a pixel the worm stands on can undo it: then any enemy will do.
-                                if not found then found = aim(plan.exact, { enemies = worms.enemies(t.worm), allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) }) end
+                                if not found then found = aim(plan.exact, { worm = t.worm, enemies = worms.enemies(t.worm), allies = worms.allies(t.worm), mind = profiles.mind(t, config.skill) }) end
                                 if not found then
                                     -- The rest of the turn is planned again from here, without this weapon.
                                     t.gave_up = t.gave_up or {}

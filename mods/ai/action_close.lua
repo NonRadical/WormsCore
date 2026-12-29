@@ -1,7 +1,7 @@
 -- Action "close": an attack on an enemy the worm can walk right up to: the baseball bat, the fire punch, the dragon ball, or the uzi from a little further off.
 -- For a worm too near an enemy for anything that explodes: none of these has a blast that reaches the worm itself.
 -- Measured with meleetest.lua, an enemy on level ground in front of the worm: the bat takes 30 health at 10 to 30 px, the fire punch 30 at 14 and 22 px and none at 30,
--- the dragon ball 30 at 10 to 44 px, the uzi 15 to 50 at 22 to 90 px; an uzi fired at a worm 10 or 14 px off cost the shooter 3 or 4 health and took only 5.
+-- the dragon ball 30 at 10 to 44 px, the uzi 15 to 50 at 22 to 90 px; an uzi fired at a worm 10 or 14 px off cost the shooter 3 or 4 health and took only 5, and one at 24 px in a match did the same.
 -- An action is a module with usable(turn) and evaluator(turn).
 
 local pause = require("pause")
@@ -16,7 +16,7 @@ M.weapons = {
     { name = "baseball_bat", near = 8, far = 26, level = 8, damage = 30, presses = 2 },
     { name = "fire_punch", near = 8, far = 20, level = 8, damage = 30, presses = 2 },
     { name = "dragon_ball", near = 8, far = 40, level = 6, damage = 30, presses = 2 },
-    { name = "uzi", near = 20, far = 90, damage = 30, presses = 1, gun = true },
+    { name = "uzi", near = 30, far = 90, damage = 30, presses = 1, gun = true },
 }
 M.look = 110         -- Pixels from an enemy within which reachable spots are looked at.
 M.per_frame = 12     -- Spots rated in one frame.

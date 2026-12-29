@@ -11,6 +11,8 @@ namespace {
 const int T = FAirMesh::TileSize;
 const uint16_t None = 0xFFFF;
 const int LandReach = 32; //A landing sinks at most this far from the mesh onto its standing position.
+const int TakeoffSide = 16; //A take-off with no clear air straight above looks this far to either side,
+const int TakeoffUp = 48;   //and this far up.
 
 //Cut a T x T grid of flags into rectangles: runs along each row, joined with the same run in the row before.
 void CutRows(const uint8_t* Clear, std::vector<FAirRect>& Out) {
@@ -308,6 +310,35 @@ static int PathFrames(const std::vector<FPoint>& Path, const FJetpack& Jet) {
     return static_cast<int>(Frames);
 }
 
+//A take-off for a worm with land over it or a wall beside it: the nearest clear position through positions the worm fits in, going up and sideways only.
+static void SideTakeoff(const FMap& Map, const FAirMesh& Air, int X, int Y, FFlight* Out) {
+    if (!Map.IsFree(X, Y)) return;
+    const int Wide = TakeoffSide * 2 + 1;
+    std::vector<int> Cost(Wide * (TakeoffUp + 1), -1);
+    std::vector<FPoint> Open = {{X, Y}};
+    Cost[TakeoffSide] = 0;
+    const int Steps[3][2] = {{0, -1}, {-1, 0}, {1, 0}};
+    for (size_t I = 0; I < Open.size(); ++I) {
+        const FPoint At = Open[I];
+        const int Spent = Cost[(Y - At.Y) * Wide + At.X - X + TakeoffSide];
+        const int Rect = Air.RectAt(At.X, At.Y);
+        if (Rect >= 0) {
+            Out->StartRect = Rect;
+            Out->Takeoff = At;
+            Out->StartCost = Spent;
+            return;
+        }
+        for (const int* Step : Steps) {
+            const FPoint To = {At.X + Step[0], At.Y + Step[1]};
+            if (abs(To.X - X) > TakeoffSide || Y - To.Y > TakeoffUp || To.Y < -Air.Sky) continue;
+            int& Seen = Cost[(Y - To.Y) * Wide + To.X - X + TakeoffSide];
+            if (Seen >= 0 || !Map.IsFree(To.X, To.Y)) continue;
+            Seen = Spent + 1;
+            Open.push_back(To);
+        }
+    }
+}
+
 FFlight Fly(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& Jet, int LimitFrames) {
     FFlight Out;
     Out.Reserve = Jet.Reserve;
@@ -336,6 +367,7 @@ FFlight Fly(const FMap& Map, const FAirMesh& Air, int X, int Y, const FJetpack& 
         Out.Takeoff = {X, Y - Up};
         Out.StartCost = Up;
     }
+    if (Out.StartRect < 0) SideTakeoff(Map, Air, X, Y, &Out);
     if (Out.StartRect < 0) return Out;
 
     //Cheapest first over the portals.
