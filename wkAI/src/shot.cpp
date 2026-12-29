@@ -283,6 +283,41 @@ void FlyBouncing(const FLand& Grid, const FWorld& World, Nav::FPoint From, doubl
     }
 }
 
+FDrop FlyDropped(const FLand& Grid, const FWorld& World, const FDropped& Weapon, Nav::FPoint From, int Facing, std::vector<double>* Path) {
+    const FLaunch L = Launch(World, Weapon.Aim, Weapon.Power, Facing);
+    static const Nav::FBody Worm = Nav::DefaultBody();
+    const FSolid Solid(Grid, From, Worm);
+    FBody B = {(static_cast<FFixed>(From.X) << 16) + static_cast<FFixed>(World.FracX * 65536), (static_cast<FFixed>(From.Y) << 16) + static_cast<FFixed>(World.FracY * 65536), L.VX, L.VY};
+    const FFixed Gravity = std::llround(World.Gravity * 65536);
+    FDrop Out;
+    for (int Frame = 1; Frame <= Weapon.Frames; ++Frame) {
+        Out.bResting = !B.VX && !B.VY && Solid.Blocks(Solid.OnShooter(Pixel(B.X), Pixel(B.Y)), Pixel(B.X), Pixel(B.Y) + 1);
+        if (Out.bResting) break;
+        B.VY += Gravity;
+        FFixed Remaining = One;
+        for (int Hits = 0; Hits < 2 && Remaining; ++Hits) {
+            const int Side = Sweep(Solid, B, Remaining);
+            if (!Side) break;
+            if (std::llabs(B.VX) + std::llabs(B.VY) > BounceSpeedFixed) ++Out.Bounces;
+            if (Side == 1) {
+                B.VX = Mul(B.VX, Weapon.SlideKeeps);
+                B.VY = -Mul(B.VY, Weapon.FloorKeeps);
+            } else {
+                B.VX = -Mul(B.VX, Weapon.WallKeeps);
+                B.VY = Mul(B.VY, Weapon.SlideKeeps);
+            }
+            if (std::llabs(B.VX) + std::llabs(B.VY) < RestSpeedFixed) B.VX = B.VY = 0;
+        }
+        Out.Frames = Frame;
+        if (Path) Path->insert(Path->end(), {B.X / 65536.0, B.Y / 65536.0});
+        Out.bLost = Lost(Grid, World, B.X / 65536.0, B.Y / 65536.0);
+        if (Out.bLost) break;
+    }
+    Out.X = B.X / 65536.0;
+    Out.Y = B.Y / 65536.0;
+    return Out;
+}
+
 //One flight tried, with what it costs when tries are compared.
 struct FTry {
     FResult Result;
@@ -582,6 +617,10 @@ void TryHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game,
     if (FlyHoming(Grid, World, Game, Weapon, From, Marker, Aim, Power, Facing, &R)) Tries.Offer(R, Target, Aim, Weapon.FixedPower > 0 ? Weapon.FixedPower : Power, Facing);
 }
 
+}
+
+FDrop Drop(const FLand& Grid, const FWorld& World, const FDropped& Weapon, Nav::FPoint From, int Facing, std::vector<double>* Path) {
+    return FlyDropped(Grid, World, Weapon, From, Facing, Path);
 }
 
 void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out) {

@@ -5,7 +5,7 @@ api_version = 2
 entry = "init.lua"
 
 [requires]
-native = { wkAI = 7 }
+native = { wkAI = 8 }
 
 [weapons]
 register = []

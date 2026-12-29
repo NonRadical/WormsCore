@@ -7,6 +7,12 @@ M.distance_share = 0.25 -- What being far_enough from every enemy is worth; the 
 M.blast_radius = 152   -- Pixels from a dynamite that cost health: 2 * (damage + 2), damage 75.
 M.drum_risk = 60       -- Pixels from an oil drum or a mine within which a spot is risky: one hit on it burns or blasts whoever stands there.
 M.drum_penalty = 0.5   -- Share of its score a spot right beside one loses; less the further off, nothing at drum_risk.
+M.ledge_look = 90      -- Columns of walking within which a ledge that hurts or drowns is looked for.
+M.ledge_risk = 60      -- Pixels from such a ledge within which a spot is risky: a blast or a push sends the worm over it.
+M.ledge_penalty = 0.8  -- Share of its score a spot right at one loses.
+M.ledge_slope = 0.6    -- Share of the distance that stops counting on ground as steep as 45 degrees down to the ledge: a worm slides there.
+M.ledge_fall = 0.8     -- What a fall that hurts counts against one into the water.
+M.ledge_all = 0.5      -- With every spot at least this risky, the one furthest from a ledge is taken whatever else it is worth.
 
 function M.clamp(value)
     return math.max(0, math.min(1, value))
@@ -48,6 +54,27 @@ function M.drum_danger(spot)
     return thing and 1 - away / M.drum_risk or 0
 end
 
+-- The pixels round a blast that cost health, and what it takes at a place: the game's rule, radius 2 * (damage + 2).
+function M.reach_of(damage) return 2 * (damage + 2) end
+
+function M.blast(damage, at, pos)
+    local radius = M.reach_of(damage)
+    local d = distance(at, pos)
+    return d < radius and math.floor(damage * (radius - d) / radius) or 0
+end
+
+-- How much a ledge threatens a spot, 0 to 1: the edge of a fall that hurts or of a drop into the water, nearer on ground that slopes down to it.
+function M.ledge_danger(spot)
+    local worst = 0
+    for _, ledge in ipairs(nav.ledge_near(spot, M.ledge_look)) do
+        local steep = ledge.descent > 0 and math.min(1, ledge.descent / math.max(ledge.distance, 1)) or 0
+        local away = ledge.distance * (1 - M.ledge_slope * steep)
+        local danger = M.clamp(1 - away / M.ledge_risk) * (ledge.kind == "water" and 1 or M.ledge_fall)
+        if danger > worst then worst = danger end
+    end
+    return worst
+end
+
 function M.spot(spot, enemies)
     local nearest, seen = M.far_enough, false
     for _, enemy in ipairs(enemies) do
@@ -55,18 +82,22 @@ function M.spot(spot, enemies)
         seen = seen or nav.sees(enemy, spot)
     end
     local score = nearest / M.far_enough * M.distance_share + (seen and 0 or 1 - M.distance_share)
-    return score * (1 - M.drum_penalty * M.drum_danger(spot))
+    local danger = M.ledge_danger(spot)
+    return score * (1 - M.drum_penalty * M.drum_danger(spot)) * (1 - M.ledge_penalty * danger), danger
 end
 
 -- The best spot of a list, with its score; `allow(spot)` (optional) leaves spots out.
 function M.best(spots, enemies, allow)
-    local best, top
+    local best, top, safest, least, least_score
     for _, spot in ipairs(spots) do
         if not allow or allow(spot) then
-            local score = M.spot(spot, enemies)
+            local score, danger = M.spot(spot, enemies)
             if not top or score > top then best, top = spot, score end
+            if not least or danger < least then safest, least, least_score = spot, danger, score end
         end
     end
+    -- Nowhere away from a dangerous ledge: as far from one as the worm can get.
+    if least and least >= M.ledge_all then return safest, least_score end
     return best, top
 end
 

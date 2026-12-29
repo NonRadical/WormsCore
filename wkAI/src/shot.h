@@ -100,6 +100,27 @@ void HomingPath(const FLand& Grid, const FWorld& World, const FHomingWorld& Game
 //The aim (and power, for a charged weapon) that makes a homing weapon marked at Marker go off nearest Target; false when no try goes off on the map.
 bool SolveHoming(const FLand& Grid, const FWorld& World, const FHomingWorld& Game, const FHoming& Weapon, Nav::FPoint From, Nav::FPoint Target, Nav::FPoint Marker, const FJudge* Judge, FResult* Out, ESolve Mode = ESolve::Full);
 
+//A weapon a standing worm lets go: it leaves the worm's place at a small fixed speed, 54 degrees up to the side the worm faces whatever its aim, bounces as a grenade does and lies where it stops.
+//Measured with droptest.lua: the same 7 by 5 mask, the entity's fields +0x6C, +0x70 and +0x74 for what a hit keeps.
+struct FDropped {
+    double Aim, Power;                     //The direction it leaves in (as a shot's aim) and the share of the full launch speed.
+    int WallKeeps, FloorKeeps, SlideKeeps; //16.16: speed kept off a wall, off a floor, and along either.
+    int Frames;                            //How long it is followed.
+};
+const FDropped Dynamite = {0.8, 0.05, 0x9999, 0x4CCC, 0, 250};
+const FDropped Mine = {0.8, 0.05, 0x9999, 0x9999, 0, 400};
+
+struct FDrop {
+    bool bLost = false;    //It went into the water or off the map; X, Y are where.
+    bool bResting = false; //It lay still when the flight ended.
+    double X = 0, Y = 0;
+    int Frames = 0;        //Frames until it lay still, or all it was followed for.
+    int Bounces = 0;
+};
+
+//Where a dropped weapon ends up; Path, when given, gets x, y pairs a frame.
+FDrop Drop(const FLand& Grid, const FWorld& World, const FDropped& Weapon, Nav::FPoint From, int Facing, std::vector<double>* Path = nullptr);
+
 //Where the solver's model has a shot on each frame (x, y pairs), to compare with the real flight.
 void Path(const FLand& Grid, const FWorld& World, const FWeapon& Weapon, Nav::FPoint From, double Aim, double Power, int Facing, std::vector<double>* Out);
 

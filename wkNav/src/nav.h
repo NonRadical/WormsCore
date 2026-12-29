@@ -107,6 +107,28 @@ struct FLink {
     int Frames;     //How long the move takes.
 };
 
+//What lies off a platform's end where the ground stops.
+namespace ELedge {
+enum Type : uint8_t { Drop, Fall, Water }; //A drop that costs no health, a fall that does, and a fall into the water or off the map.
+}
+
+//A platform's end with nothing to step onto: where a worm walks off, and where a thing let go there falls from.
+struct FLedge {
+    int16_t X, Y;         //The standing position at the end.
+    int16_t LandX, LandY; //Where a worm that steps off comes to rest; the water line for ELedge::Water.
+    int Platform;
+    int8_t Dir;           //-1 off the left end, +1 off the right.
+    uint8_t Kind;
+    int Depth() const { return LandY - Y; }
+};
+
+//A ledge found from a standing position by walking toward it.
+struct FLedgeNear {
+    int Ledge = -1;
+    int Distance = 0; //Columns walked to the end.
+    int Descent = 0;  //Pixels the end lies below the position: ground that slopes down to the ledge.
+};
+
 //A run of standing positions, one per column, that a worm walks along in both directions.
 struct FPlatform {
     int X0, Count; //Columns X0 .. X0+Count-1.
@@ -153,6 +175,10 @@ struct FMap {
     std::vector<FLink> Links; //Sorted by `From`.
     std::vector<FEdge> Edges; //Grouped by platform.
     std::vector<FArea> Areas;
+    std::vector<FLedge> Ledges;
+    std::vector<int> LedgeAt; //Per platform its left and right ledge in Ledges, -1 for none.
+    //The nearest ledge that hurts or drowns on one side of a standing position, within so many columns of walking; a safe drop or a wall on the way ends the search.
+    bool NearLedge(int X, int Y, int Dir, int Within, FLedgeNear* Out) const;
     int EdgeTolerance = 2; //An edge strays at most this many pixels from the standing positions.
 
     void Build(const FGrid& Grid, const FBody& Body, const FRules& Rules);
@@ -192,6 +218,7 @@ private:
     bool SpanOpen(int Left, int Right, int Y) const;
     void BuildEdges();
     void AddChuteLinks();
+    void AddLedges();
     void IndexLinks();
     void BuildAreas();
 };

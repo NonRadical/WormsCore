@@ -1260,6 +1260,76 @@ int NavObstacles(lua_State* L) {
     return 1;
 }
 
+//A ledge as a table: {x, y, facing, kind = "drop"|"fall"|"water", depth, land = {x, y}, platform}.
+void PushLedge(lua_State* L, const Nav::FLedge& Ledge) {
+    lua_createtable(L, 0, 9);
+    SetInt(L, "x", Ledge.X);
+    SetInt(L, "y", Ledge.Y);
+    SetInt(L, "facing", Ledge.Dir);
+    lua_pushstring(L, Ledge.Kind == Nav::ELedge::Water ? "water" : Ledge.Kind == Nav::ELedge::Fall ? "fall" : "drop");
+    lua_setfield(L, -2, "kind");
+    SetInt(L, "depth", Ledge.Depth());
+    SetInt(L, "platform", Ledge.Platform);
+    lua_createtable(L, 0, 2);
+    SetInt(L, "x", Ledge.LandX);
+    SetInt(L, "y", Ledge.LandY);
+    lua_setfield(L, -2, "land");
+}
+
+//nav.ledges(): every platform end with no ground to step onto.
+int NavLedges(lua_State* L) {
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const Nav::FMap& Map = *Snapshot->Map;
+    lua_createtable(L, static_cast<int>(Map.Ledges.size()), 0);
+    for (size_t I = 0; I < Map.Ledges.size(); ++I) {
+        PushLedge(L, Map.Ledges[I]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(I + 1));
+    }
+    return 1;
+}
+
+//set:ledges(): the ledges the set gets to, each with the `frames` it takes to stand there.
+int SetLedges(lua_State* L) {
+    FLuaSet* Set = CheckSet(L, 1);
+    const Nav::FMap& Map = Set->Reach->Map();
+    lua_newtable(L);
+    int N = 0;
+    for (const Nav::FLedge& Ledge : Map.Ledges) {
+        const int Frames = Set->Reach->Frames(Set->bAir, Ledge.Platform, Ledge.X);
+        if (Frames < 0) continue;
+        PushLedge(L, Ledge);
+        SetInt(L, "frames", Frames);
+        lua_rawseti(L, -2, ++N);
+    }
+    return 1;
+}
+
+//nav.ledge_near(pos, [within]): the ledges that hurt or drown a worm standing there is near, one a side at most, nearest first.
+//Each is a ledge with `distance` (columns to walk) and `descent` (pixels the ledge lies below the position).
+int NavLedgeNear(lua_State* L) {
+    int X = 0, Y = 0, Platform = -1;
+    luaL_argcheck(L, ToPosition(L, 1, &X, &Y), 1, "a worm or a position {x=, y=} is expected");
+    const int Within = static_cast<int>(luaL_optinteger(L, 2, 120));
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const Nav::FMap& Map = *Snapshot->Map;
+    lua_newtable(L);
+    if (!SnapToGround(Map, X, Y, &Platform)) return 1;
+    Nav::FLedgeNear Near[2];
+    int Count = 0;
+    for (int Dir = -1; Dir <= 1; Dir += 2)
+        if (Map.NearLedge(X, Y, Dir, Within, &Near[Count])) ++Count;
+    if (Count == 2 && Near[1].Distance < Near[0].Distance) std::swap(Near[0], Near[1]);
+    for (int I = 0; I < Count; ++I) {
+        PushLedge(L, Map.Ledges[Near[I].Ledge]);
+        SetInt(L, "distance", Near[I].Distance);
+        SetInt(L, "descent", Near[I].Descent);
+        lua_rawseti(L, -2, I + 1);
+    }
+    return 1;
+}
+
 //nav.obstacle_near(pos, kind, within): the nearest obstacle of that kind and its distance in pixels, measured to its box; nil when there is none, or none within `within`.
 int NavObstacleNear(lua_State* L) {
     int X = 0, Y = 0;
@@ -1320,6 +1390,54 @@ int AiShotPath(lua_State* L) {
         lua_pushnumber(L, Points[I + 1]);
         lua_setfield(L, -2, "y");
         lua_rawseti(L, -2, static_cast<lua_Integer>(I / 2 + 1));
+    }
+    return 1;
+}
+
+//ai.drop(from, {weapon = "dynamite"|"mine", facing=, path=}): where a weapon let go by a worm standing there ends up; the worm's aim does not matter.
+//{x, y, frames, rests, lost, bounces, path = {{x=, y=}, ...}}: `lost` when it goes into the water or off the map, `rests` when it lies still by the end.
+int AiDrop(lua_State* L) {
+    int X = 0, Y = 0;
+    luaL_argcheck(L, ToPosition(L, 1, &X, &Y), 1, "a worm or a position {x=, y=} is expected");
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_getfield(L, 2, "weapon");
+    const char* const Names[] = {"dynamite", "mine", nullptr};
+    const Shot::FDropped Weapons[] = {Shot::Dynamite, Shot::Mine};
+    const Shot::FDropped& Weapon = Weapons[luaL_checkoption(L, -1, "dynamite", Names)];
+    lua_getfield(L, 2, "facing");
+    lua_getfield(L, 2, "path");
+    const int Facing = luaL_checknumber(L, -2) < 0 ? -1 : 1;
+    const bool bPath = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 3);
+    FSnapshot* Snapshot = TakeSnapshot(L);
+    FHold Hold(Snapshot);
+    const Nav::FMap& Map = *Snapshot->Map;
+    Shot::FWorld World;
+    World.Gravity = Map.Rules.Gravity / 65536.0;
+    World.WaterY = Map.Rules.WaterY;
+    Fraction(L, 1, &World);
+    std::vector<double> Points;
+    const Shot::FDrop Drop = Shot::Drop(LandOf(L, Snapshot), World, Weapon, {X, Y}, Facing, bPath ? &Points : nullptr);
+    lua_createtable(L, 0, 7);
+    lua_pushnumber(L, Drop.X);
+    lua_setfield(L, -2, "x");
+    lua_pushnumber(L, Drop.Y);
+    lua_setfield(L, -2, "y");
+    SetInt(L, "frames", Drop.Frames);
+    SetInt(L, "bounces", Drop.Bounces);
+    SetBool(L, "rests", Drop.bResting);
+    SetBool(L, "lost", Drop.bLost);
+    if (bPath) {
+        lua_createtable(L, static_cast<int>(Points.size() / 2), 0);
+        for (size_t I = 0; I + 1 < Points.size(); I += 2) {
+            lua_createtable(L, 0, 2);
+            lua_pushnumber(L, Points[I]);
+            lua_setfield(L, -2, "x");
+            lua_pushnumber(L, Points[I + 1]);
+            lua_setfield(L, -2, "y");
+            lua_rawseti(L, -2, static_cast<lua_Integer>(I / 2 + 1));
+        }
+        lua_setfield(L, -2, "path");
     }
     return 1;
 }
@@ -1602,7 +1720,7 @@ int AiHomingPath(lua_State* L) {
 }
 
 void OpenShot(lua_State* L) {
-    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {"torch", AiTorch}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {"torch", AiTorch}, {"drop", AiDrop}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
 
@@ -1615,7 +1733,7 @@ void OpenNav(lua_State* L) {
     lua_pop(L, 1);
 
     const luaL_Reg SetMethods[] = {{"areas", SetAreas}, {"spans", SetSpansLua}, {"spots", SetSpots}, {"contains", SetContains},
-                                   {"frames_at", SetFramesAt}, {"nearest", SetNearest}, {"route", SetRoute}, {"move_to", SetMoveTo}, {nullptr, nullptr}};
+                                   {"frames_at", SetFramesAt}, {"nearest", SetNearest}, {"route", SetRoute}, {"move_to", SetMoveTo}, {"ledges", SetLedges}, {nullptr, nullptr}};
     luaL_newmetatable(L, SetType);
     luaL_newlib(L, SetMethods);
     lua_setfield(L, -2, "__index");
@@ -1631,7 +1749,7 @@ void OpenNav(lua_State* L) {
 
     const luaL_Reg Functions[] = {{"ready", NavReady}, {"reach", NavReach}, {"stand", NavStand}, {"spot", NavSpot}, {"over_safe_drop", NavOverSafeDrop},
                                   {"sees", NavSees}, {"visible", NavVisible}, {"solid", NavSolid}, {"obstacles", NavObstacles},
-                                  {"obstacle_near", NavObstacleNear}, {nullptr, nullptr}};
+                                  {"obstacle_near", NavObstacleNear}, {"ledges", NavLedges}, {"ledge_near", NavLedgeNear}, {nullptr, nullptr}};
     luaL_newlib(L, Functions);
     lua_setglobal(L, "nav");
 }

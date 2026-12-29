@@ -249,6 +249,65 @@ void FMap::AddChuteLinks() {
     }
 }
 
+//A ledge for every platform end with no ground to step onto.
+void FMap::AddLedges() {
+    const int BodyUnder = 8; //A worm this near above the water line is in it.
+    Ledges.clear();
+    LedgeAt.assign(Platforms.size() * 2, -1);
+    for (int Id = 0; Id < static_cast<int>(Platforms.size()); ++Id) {
+        const FPlatform& P = Platforms[Id];
+        for (int Side = 0; Side < 2; ++Side) {
+            const int Dir = Side ? 1 : -1;
+            const int X0 = Dir < 0 ? P.X0 : P.X0 + P.Count - 1, Y0 = PlatformY(P, X0);
+            int X1 = X0, Y1 = Y0;
+            if (Walk(X1, Y1, Dir) != -1) continue;
+            const int Floor = std::min(H, Rules.WaterY);
+            while (Y1 < Floor && IsFree(X1, Y1 + 1)) ++Y1;
+            const bool bWater = X1 < 0 || X1 >= W || Y1 >= Floor || Y1 + BodyUnder >= Rules.WaterY;
+            FLedge L;
+            L.X = static_cast<int16_t>(X0);
+            L.Y = static_cast<int16_t>(Y0);
+            L.LandX = static_cast<int16_t>(X1);
+            L.LandY = static_cast<int16_t>(bWater ? std::min(Floor, Rules.WaterY) : Y1);
+            L.Platform = Id;
+            L.Dir = static_cast<int8_t>(Dir);
+            L.Kind = bWater ? ELedge::Water : Y1 - Y0 <= MaxFall ? ELedge::Drop : ELedge::Fall;
+            LedgeAt[Id * 2 + Side] = static_cast<int>(Ledges.size());
+            Ledges.push_back(L);
+        }
+    }
+}
+
+bool FMap::NearLedge(int X, int Y, int Dir, int Within, FLedgeNear* Out) const {
+    int Id = Platform(X, Y), Walked = 0;
+    for (int Hop = 0; Hop < 12 && Id >= 0; ++Hop) {
+        const FPlatform& P = Platforms[Id];
+        const int End = Dir < 0 ? P.X0 : P.X0 + P.Count - 1;
+        Walked += abs(End - X);
+        if (Walked > Within) return false;
+        const int Found = LedgeAt[Id * 2 + (Dir > 0 ? 1 : 0)];
+        if (Found >= 0) {
+            if (Ledges[Found].Kind == ELedge::Drop) return false;
+            Out->Ledge = Found;
+            Out->Distance = Walked;
+            Out->Descent = Ledges[Found].Y - Y;
+            return true;
+        }
+        //The ground goes on: the step onto the next platform that way.
+        int Next = -1;
+        for (int I = P.Links; I < P.Links + P.LinkCount; ++I) {
+            const FLink& Link = Links[I];
+            if (Link.Kind != ELinkKind::Walk || Link.Dir != Dir) continue;
+            Next = Link.To;
+            X = Link.X1;
+            ++Walked;
+            break;
+        }
+        Id = Next;
+    }
+    return false;
+}
+
 //Sorts the links by platform and tells each platform where its own are; one link is kept per pair of platforms, kind and direction.
 void FMap::IndexLinks() {
     auto KeyLess = [](const FLink& A, const FLink& B) {
@@ -412,6 +471,7 @@ void FMap::Build(const FGrid& Grid, const FBody& BodyIn, const FRules& RulesIn) 
     }
     AddChuteLinks();
     IndexLinks();
+    AddLedges();
     BuildEdges();
     BuildAreas();
 }

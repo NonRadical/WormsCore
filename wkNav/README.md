@@ -6,6 +6,7 @@ A WormKit module for Worms Armageddon 3.8.1 that builds navigation data for the 
 
 - **Cells:** for every pixel, whether a worm fits there, can stand there, is too near the water or is in a hazard zone. The cells go on for 32 rows above the map (`FMap::Sky`), open air unless an obstacle stands there, so land that touches the top of the map can be stood on.
 - **Platforms:** runs of standing positions a worm can walk along both ways.
+- **Ledges:** every platform end with no ground to step onto (`FMap::Ledges`, `FLedge`): a drop that costs no health, a fall that does, or a fall into the water or off the map (`ELedge`), with where a worm stepping off comes to rest. `FMap::NearLedge` finds the nearest one that hurts or drowns from a standing position. A parachute link is made from any of them, the water ones included, when the wind carries the worm onto usable ground.
 - **Links:** one-way moves between platforms: step, drop, jump, high jump, backflip, drops high enough to hurt (`ELinkKind::LethalFall`) and the same drops taken under a parachute (`ELinkKind::Parachute`, landing where the wind carries the worm; `FMap::SetWind` makes them again for a new wind).
 - **Edges and areas:** platforms simplified into straight stretches, and groups of platforms a worm can move between both ways. These are for decision making; moves are always checked on the cells.
 - **Air mesh:** the space a flying worm fits in, cut into rectangles with portals between them.
