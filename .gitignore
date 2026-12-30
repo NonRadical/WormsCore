@@ -76,3 +76,7 @@ __pycache__/
 .claude/
 /config.json
 /telemetry/
+
+# Team builder (C#)
+TeamBuilder/bin/
+TeamBuilder/obj/

@@ -1,0 +1,243 @@
+<Window x:Class="TeamBuilder.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Worm Team Builder" Width="1360" Height="860" MinWidth="1080" MinHeight="620"
+        Closing="Window_Closing">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="Vis"/>
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="Opacity" Value="0.6"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="#40808080"/>
+            <Setter Property="Background" Value="#12808080"/>
+            <Setter Property="Padding" Value="12"/>
+        </Style>
+        <DataTemplate x:Key="Slot">
+            <Border Style="{StaticResource Card}" Width="230" Margin="0,0,8,8" Padding="8" AllowDrop="True" Drop="Slot_Drop" DragOver="Slot_DragOver">
+                <StackPanel>
+                    <TextBlock Text="{Binding Key}" FontWeight="SemiBold"/>
+                    <ItemsControl ItemsSource="{Binding Clips}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="0,4,0,0">
+                                    <Button DockPanel.Dock="Right" Content="x" Padding="8,2" Margin="4,0,0,0" ToolTip="Take this sound off the line" Click="Chip_Remove"/>
+                                    <Button Content="{Binding Name}" Padding="8,2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" ToolTip="Play" Click="Chip_Play"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="drop sounds here" Opacity="0.35" Margin="0,4,0,0" Visibility="{Binding IsEmpty, Converter={StaticResource Vis}}"/>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </Window.Resources>
+    <Grid>
+        <Grid x:Name="Editor" Margin="12" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="0,0,0,12">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Export zip" Margin="8,0,0,0" Click="Export_Click" ToolTip="Write the team as a zip to send"/>
+                    <Button Content="Install to game" Margin="8,0,0,0" Click="Install_Click" ToolTip="Copy the team into a game's User\Teams folder"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="New" Click="New_Click"/>
+                    <Button Content="Open" Margin="8,0,24,0" Click="Open_Click"/>
+                    <TextBlock Text="Team" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox Width="190" MaxLength="16" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="Author" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                    <TextBox Width="160" Text="{Binding Author, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="Played by" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                    <ComboBox Width="130" SelectedIndex="{Binding Cpu}">
+                        <ComboBoxItem Content="Player"/>
+                        <ComboBoxItem Content="Computer 1"/>
+                        <ComboBoxItem Content="Computer 2"/>
+                        <ComboBoxItem Content="Computer 3"/>
+                        <ComboBoxItem Content="Computer 4"/>
+                        <ComboBoxItem Content="Computer 5"/>
+                    </ComboBox>
+                </StackPanel>
+            </DockPanel>
+
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="270"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="330"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource Card}">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="Roster" Style="{StaticResource Heading}"/>
+                        <Button DockPanel.Dock="Top" Content="Team voice" HorizontalAlignment="Stretch" Margin="0,0,0,8" Click="TeamVoice_Click" ToolTip="The voice worms fall back on"/>
+                        <TextBlock x:Name="BudgetLabel" DockPanel.Dock="Bottom" Text="{Binding BudgetText}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                        <UniformGrid DockPanel.Dock="Bottom" Rows="2" Columns="2" Margin="0,8,0,0">
+                            <Button Content="Add worm" HorizontalAlignment="Stretch" Margin="0,0,4,4" Click="AddWorm_Click"/>
+                            <Button Content="Remove" HorizontalAlignment="Stretch" Margin="0,0,0,4" Click="RemoveWorm_Click"/>
+                            <Button Content="Up" HorizontalAlignment="Stretch" Margin="0,0,4,0" Click="MoveUp_Click"/>
+                            <Button Content="Down" HorizontalAlignment="Stretch" Click="MoveDown_Click"/>
+                        </UniformGrid>
+                        <ListBox x:Name="WormList" ItemsSource="{Binding Worms}" SelectionChanged="WormList_SelectionChanged" AllowDrop="True" Drop="WormList_Drop" HorizontalContentAlignment="Stretch">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <Image DockPanel.Dock="Left" Width="36" Height="36" Margin="0,0,8,0" Source="{Binding HatImage}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding Summary}" Opacity="0.6" FontSize="11"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Border>
+
+                <ScrollViewer Grid.Column="1" Margin="12,0" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,14,0">
+                        <Border x:Name="WormPanel" Style="{StaticResource Card}" Margin="0,0,0,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="170"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                    <TextBlock Text="Worm" Style="{StaticResource Heading}"/>
+                                    <DockPanel Margin="0,0,0,12">
+                                        <TextBlock Text="Name" Width="60" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="WormName" MaxLength="16" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock Text="Int" Width="60" VerticalAlignment="Center" ToolTip="Skill with most weapons"/>
+                                        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center" Text="{Binding Int}"/>
+                                        <Slider Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding Int}"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock Text="Str" Width="60" VerticalAlignment="Center" ToolTip="Health (100 to 150) and resistance to being knocked about"/>
+                                        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center" Text="{Binding Str}"/>
+                                        <Slider Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding Str}"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <TextBlock Text="Agi" Width="60" VerticalAlignment="Center" ToolTip="How far it gets in a turn, and skill with melee and throws"/>
+                                        <TextBlock DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center" Text="{Binding Agi}"/>
+                                        <Slider Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1" Value="{Binding Agi}"/>
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Hint}" Text="Stats share one pool of 180 points a worm across the roster: lower one to raise another."/>
+                                    <CheckBox Margin="0,12,0,0" Content="Says the team's line where it has none of its own" IsChecked="{Binding FallbackToTeamVoice}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <Border Style="{StaticResource Card}" Height="150" Padding="6" AllowDrop="True" Drop="Hat_Drop" DragOver="Hat_DragOver">
+                                        <Grid>
+                                            <Image Source="{Binding HatImage}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <TextBlock Text="{Binding HatLabel}" VerticalAlignment="Bottom" HorizontalAlignment="Center" Opacity="0.7" TextTrimming="CharacterEllipsis"/>
+                                        </Grid>
+                                    </Border>
+                                    <DockPanel Margin="0,8,0,0">
+                                        <TextBlock Text="Size" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="Head size, 1 = the stock head"/>
+                                        <TextBlock DockPanel.Dock="Right" Width="34" TextAlignment="Right" VerticalAlignment="Center" Text="{Binding HeadSize}"/>
+                                        <Slider Minimum="0.5" Maximum="2" IsSnapToTickEnabled="True" TickFrequency="0.05" Value="{Binding HeadSize}"/>
+                                    </DockPanel>
+                                    <Button Content="No hat" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="ClearHat_Click"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <Border x:Name="TeamPanel" Style="{StaticResource Card}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Team voice" Style="{StaticResource Heading}"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="Lines set here are said by every worm that falls back on the team, and by the team itself for comments after a hit."/>
+                                <CheckBox Margin="0,12,0,0" Content="Use the game's own voice for lines not set here" IsChecked="{Binding FallbackToGameVoice}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="VoicePanel" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <TextBlock Text="Bank" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="Optional: a folder of sounds with the game's own file names, or one of the game's voices (Scouser, Russian...)"/>
+                                        <TextBox Width="150" Text="{Binding Bank, UpdateSourceTrigger=PropertyChanged}"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="VoiceTitle" Text="Voice lines" Style="{StaticResource Heading}" Margin="0"/>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,0,0,10" Text="Drag sounds from the voice bin onto a line. With several on one line, one is picked at random each time."/>
+                                <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource Slot}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="2*"/>
+                        <RowDefinition Height="3*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource Card}" Margin="0,0,0,12" AllowDrop="True" Drop="ImageBin_Drop">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="Image bin" Style="{StaticResource Heading}"/>
+                            <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Hint}" Margin="0,6,0,0" Text="Drop PNG files here, then drag one onto a worm. Delete removes it."/>
+                            <ListBox x:Name="ImageBin" ItemsSource="{Binding Images}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" PreviewMouseLeftButtonDown="Bin_Down" PreviewMouseMove="ImageBin_Move" KeyDown="ImageBin_KeyDown">
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel/>
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Width="76">
+                                            <Image Width="64" Height="64" Source="{Binding Source}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <TextBlock Text="{Binding Name}" FontSize="11" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Row="1" Style="{StaticResource Card}" AllowDrop="True" Drop="VoiceBin_Drop">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="Voice bin" Style="{StaticResource Heading}"/>
+                            <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Hint}" Margin="0,6,0,0" Text="Drop WAV files here, then drag them onto a line. Double click plays, Delete removes."/>
+                            <ListBox x:Name="VoiceBin" ItemsSource="{Binding Clips}" SelectionMode="Extended" PreviewMouseLeftButtonDown="Bin_Down" PreviewMouseMove="VoiceBin_Move" MouseDoubleClick="VoiceBin_DoubleClick" KeyDown="VoiceBin_KeyDown"/>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <DockPanel Grid.Row="2" Margin="0,10,0,0">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
+                    <TextBlock Text="Volume" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Slider x:Name="Volume" Width="160" Minimum="0" Maximum="100" Value="50" SmallChange="5" LargeChange="10" VerticalAlignment="Center" ValueChanged="Volume_Changed" ToolTip="How loud sounds play in this app"/>
+                    <TextBlock x:Name="VolumeText" Width="40" TextAlignment="Right" VerticalAlignment="Center" Text="50%"/>
+                </StackPanel>
+                <TextBlock x:Name="Status" Opacity="0.7" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Grid>
+
+        <StackPanel x:Name="Welcome" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <TextBlock Text="Worm Team Builder" FontSize="28" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+            <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,20" HorizontalAlignment="Center" Text="A team is a folder. Make a new one, or open one you already have."/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <Button Content="New team" Padding="20,8" Click="New_Click"/>
+                <Button Content="Open team folder" Padding="20,8" Margin="12,0,0,0" Click="Open_Click"/>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Window>
