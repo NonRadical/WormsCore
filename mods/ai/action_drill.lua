@@ -1,6 +1,6 @@
 -- Action "drill": for a worm with an enemy below it and no way down: walk to a spot over the enemy's level and dig straight down with the pneumatic drill.
 -- The shaft is planned down the worm's column in the land: it ends a padding short of where it would break through over a drop, unless the worm lands close under the hole.
--- Measured with drilltest.lua: the drill takes the worm straight down about 0.65 px a frame for 250 frames at most, falls through open air and drills on where it lands,
+-- Measured with drilltest.lua: the drill takes the worm straight down about 0.65 px a frame for 250 frames at most (the weapon's time in the match, ai.dig_frames), falls through open air and drills on where it lands,
 -- the turn clock stands still meanwhile and fire pressed again stops it.
 
 local pause = require("pause")
@@ -20,7 +20,7 @@ M.walk_share = 0.5  -- Part of the turn time left the walk to the drilling spot 
 M.starts = 40       -- The reachable spots nearest to the enemy's column that are tried.
 M.per_frame = 4     -- Spots rated in one frame.
 M.beside = 24       -- Pixels across from the enemy the shaft keeps, so the worm does not come down on it.
-M.reach = 150       -- Pixels of land one drill gets through.
+M.reach = 0.6       -- Pixels of land the drill gets through a frame it runs: 150 px in the usual 5 s.
 M.feet = 7          -- Pixels from a worm's position down to the ground it stands on.
 M.padding = 12      -- Pixels of land kept between the end of the shaft and open air over a drop.
 M.safe_fall = 30    -- Pixels the worm may fall out of the bottom of the shaft.
@@ -29,7 +29,7 @@ M.ally_above = 20   -- A team mate this far above the top of the shaft, or below
 M.drum_clear = 30   -- Pixels the shaft keeps from an oil drum.
 M.min_gain = 15     -- Pixels nearer to the enemy the end of the shaft must be than the worm is now.
 M.min_dug = 10      -- Pixels moved under which the dig counts as failed.
-M.max_frames = 300  -- The dig is given up after this long.
+M.max_frames = 50   -- The dig is given up this long after the drill should have stopped.
 
 -- Why a column gives no shaft, as the notes and repro records name it.
 M.reasons = { ally = "a team mate by the shaft", drop = "the shaft comes out over a drop", drum = "an oil drum by the shaft", short = "too little land to drill", no_gain = "no shaft ends nearer",
@@ -49,7 +49,8 @@ end
 local function shaft(from, want)
     local x, top = from.x, from.y + M.feet
     local depth, dug, why = 0, 0, nil
-    while depth < want and dug < M.reach do
+    local most = M.reach * ai.dig_frames(M.weapon)
+    while depth < want and dug < most do
         if solid_under(x, top + depth) then
             depth, dug = depth + 1, dug + 1
         elseif depth < 3 then
@@ -191,7 +192,7 @@ function M.evaluator(turn)
                         plan.frames = plan.frames + 1
                         local drilling = t.worm.drilling
                         local down = t.worm.y - plan.at.y
-                        if drilling and not plan.stopped and (down >= plan.depth or plan.frames >= M.max_frames) then
+                        if drilling and not plan.stopped and (down >= plan.depth or plan.frames >= ai.dig_frames(M.weapon) + M.max_frames) then
                             plan.stopped = ai.use(t.worm, M.weapon)
                         end
                         -- Kept up to date, since the turn may be over the moment the drill stops.

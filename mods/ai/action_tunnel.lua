@@ -24,7 +24,7 @@ M.walk_share = 0.5   -- Part of the turn time left the walk to the digging spot 
 M.starts = 60        -- The reachable spots nearest to the goal that are tried as the place to dig from.
 M.per_frame = 4      -- Spots rated in one frame.
 M.min_gain = 15      -- Pixels nearer to the goal the end of the dig must be than the worm is now.
-M.reach = 125        -- Pixels across one torch digs at most.
+M.reach = 0.5        -- Pixels across the torch digs a frame it burns: 125 px in the usual 5 s.
 M.step = 3           -- Pixels between the points of a dig that are looked at.
 M.settle = 8         -- Pixels the worm may sink at the end of a dig without it counting as a fall.
 M.land_within = 14   -- Pixels up or down the ground found under a fall may be from where the model lands the worm.
@@ -58,7 +58,7 @@ M.min_dug = 10       -- Pixels moved under which the dig counts as failed.
 M.min_distance = 50  -- Pixels: with the floor round the enemy nearer than this, the dig goes at the enemy itself.
 M.direct_min = 14    -- Pixels across from the enemy under which there is nothing left to dig.
 M.max_rise = 0.36    -- The steepest the torch is aimed, as rise over run (20 degrees).
-M.max_frames = 300   -- The dig is given up after this long.
+M.max_frames = 50    -- The dig is given up this long after the torch should have gone out.
 M.taken_near = 90    -- Pixels from a team mate in the middle of its own tunnel within which no other worm starts a dig: it would walk the tunnel and find the mate in its way.
 
 function M.usable(turn)
@@ -144,7 +144,7 @@ end
 -- One heading from a spot, by the game's own rule (ai.torch): the dig it gives, or nil and what is wrong with it.
 local function model_dig(from, facing, rise, want, drums, allies)
     local aim = aim_for(rise)
-    local far = math.min(M.reach, want)
+    local far = math.min(M.reach * ai.dig_frames(M.weapon), want)
     local dig = ai.torch(from, { facing = facing, aim = aim, run = far })
     if not dig then return nil, "no_model" end
     local stopped
@@ -416,7 +416,7 @@ function M.evaluator(turn)
                         plan.frames = plan.frames + 1
                         local digging = ai.is_digging(t.worm)
                         local run = (t.worm.x - plan.at.x) * plan.dig.facing
-                        if digging and (run >= plan.dig.run or plan.frames >= M.max_frames) then ai.stop_digging(t.worm) end
+                        if digging and (run >= plan.dig.run or plan.frames >= ai.dig_frames(M.weapon) + M.max_frames) then ai.stop_digging(t.worm) end
                         if plan.frames < 5 or digging then return end
                         t.ok = scoring.distance(plan.at, t.worm) >= M.min_dug
                         -- The tunnel is kept for the worm's next turns: the enemy it is for and where the worm now sits.

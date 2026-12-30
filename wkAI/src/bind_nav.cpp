@@ -1442,6 +1442,23 @@ int AiDrop(lua_State* L) {
     return 1;
 }
 
+//How long the blow torch (32) or the pneumatic drill (33) runs, in frames: the game starts the worm's timer from the weapon record's +0x44 (ms) and takes 20 off a frame.
+int DigFrames(int Id) {
+    const DWORD Weapons = 0x510, Record = 0x1D0, RecordTime = 0x44;
+    BYTE* World = GameWorld();
+    BYTE* Table = World ? Field<BYTE*>(World, Weapons) : nullptr;
+    if (!Table || IsBadReadPtr(Table + Id * Record, Record)) return 250;
+    const int Ms = Field<int>(Table + Id * Record, RecordTime);
+    return Ms > 0 ? (Ms + 19) / 20 : 250;
+}
+
+//ai.dig_frames("blow_torch"|"pneumatic_drill"): the frames that weapon runs in this match.
+int AiDigFrames(lua_State* L) {
+    const char* Name = luaL_checkstring(L, 1);
+    lua_pushinteger(L, DigFrames(strcmp(Name, "pneumatic_drill") == 0 ? 33 : 32));
+    return 1;
+}
+
 //ai.torch(from, {facing=, aim=, run=}): how a blow torch dig from a worm position goes, by the game's rule on a copy of the land.
 //{frames, x, y, run, stop = "time"|"length"|"blocked"|"no_floor", fall, wall, cut, trail = {{x=, y=}, ...}}; nil when the game's dig shapes cannot be read.
 int AiTorch(lua_State* L) {
@@ -1469,7 +1486,7 @@ int AiTorch(lua_State* L) {
     FHold Hold(Snapshot);
     Torch::FDig Dig;
     //The game drops the part of a pixel from the worm's position when the torch is lit.
-    Torch::Dig(*Snapshot->Map, Brushes, X << 16, Y << 16, Facing, Torch::DirectionY(reinterpret_cast<const int*>(0x6A1860 + Delta), Aim), Run, Dig);
+    Torch::Dig(*Snapshot->Map, Brushes, X << 16, Y << 16, Facing, Torch::DirectionY(reinterpret_cast<const int*>(0x6A1860 + Delta), Aim), Run, DigFrames(32), Dig);
     const char* const Stops[] = {"time", "length", "blocked", "no_floor"};
     lua_createtable(L, 0, 7);
     lua_pushinteger(L, Dig.Frames);
@@ -1720,7 +1737,7 @@ int AiHomingPath(lua_State* L) {
 }
 
 void OpenShot(lua_State* L) {
-    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {"torch", AiTorch}, {"drop", AiDrop}, {nullptr, nullptr}};
+    const luaL_Reg Functions[] = {{"shot", AiShot}, {"shot_path", AiShotPath}, {"apply_aim_error", AiApplyAimError}, {"homing", AiHoming}, {"homing_shot", AiHomingShot}, {"homing_path", AiHomingPath}, {"torch", AiTorch}, {"dig_frames", AiDigFrames}, {"drop", AiDrop}, {nullptr, nullptr}};
     luaL_setfuncs(L, Functions, 0);
 }
 

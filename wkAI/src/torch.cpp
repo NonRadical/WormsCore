@@ -11,7 +11,7 @@ const int PhaseStep = 0xF5C;    //The stride's phase gained a frame (0.06).
 const int Stride = 9;           //Pixels across one whole phase moves the worm.
 const int Climb = 0x6E97;       //Pixels up or down a frame at a vertical direction: 9 * 0.06 * 4/5.
 const int Slant = 0x1999;       //A direction this far off level takes the up or down shape.
-const int Frames = 250;         //The torch burns this long.
+const int MostFrames = 340;     //A longer burn would leave the part of the land a dig is run on.
 const int FloorWithin = 6;      //With no floor this near under the worm the torch goes out.
 const int HalfW = 190, HalfH = 110; //The part of the land round the start that a dig can change.
 const int TrailEvery = 3;       //Pixels across between the points kept.
@@ -102,7 +102,8 @@ int DirectionY(const int* Sine, double Aim) {
     return Sine[((Angle >> 6) & 0x3FF) + 0x100];
 }
 
-void Dig(const Nav::FMap& Map, const FBrushes& Brushes, int X, int Y, int Facing, int DirY, int MaxRun, FDig& Out) {
+void Dig(const Nav::FMap& Map, const FBrushes& Brushes, int X, int Y, int Facing, int DirY, int MaxRun, int Frames, FDig& Out) {
+    Frames = Frames < MostFrames ? Frames : MostFrames;
     Out = FDig();
     Out.X = X;
     Out.Y = Y;

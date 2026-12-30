@@ -39,6 +39,6 @@ bool ReadBrushes(const unsigned char* World, FBrushes& Out);
 //The torch is a third again as steep as the aim, so the worm moves 0.54 px across and 0.432 times this down each frame.
 int DirectionY(const int* Sine, double Aim);
 //Digs from a worm position in 16.16 (the game starts from the whole pixel) until the torch goes out or `MaxRun` pixels across are dug.
-void Dig(const Nav::FMap& Map, const FBrushes& Brushes, int X, int Y, int Facing, int DirY, int MaxRun, FDig& Out);
+void Dig(const Nav::FMap& Map, const FBrushes& Brushes, int X, int Y, int Facing, int DirY, int MaxRun, int Frames, FDig& Out);
 
 }
