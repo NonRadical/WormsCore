@@ -80,3 +80,4 @@ __pycache__/
 # Team builder (C#)
 TeamBuilder/bin/
 TeamBuilder/obj/
+TeamBuilder/preview/

@@ -24,6 +24,7 @@ public partial class MainWindow : Window {
     public MainWindow() {
         InitializeComponent();
         DataContext = team;
+        if (WormPreview.Available) RenderOptions.SetBitmapScalingMode(HatPreview, BitmapScalingMode.NearestNeighbor);
         team.Changed += () => { saveTimer.Stop(); saveTimer.Start(); };
         saveTimer.Tick += (_, _) => Save();
         volumeTimer.Tick += (_, _) => { volumeTimer.Stop(); Remember("volume", Math.Round(Volume.Value)); };

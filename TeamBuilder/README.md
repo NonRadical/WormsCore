@@ -11,7 +11,9 @@ cd TeamBuilder
 dotnet build -c Release
 ```
 
-The app is `bin\Release\net9.0-windows\WormTeamBuilder.exe`. To run it without building first: `dotnet run -c Release`.
+The app is `bin\Release\net9.0-windows\WormTeamBuilder.exe`.
+
+Optional, for the hat preview on a worm: run `python gen_preview.py` once before building. It reads the standing worm's picture from your installed game (folder from `config.json` at the repository root; needs Python with numpy and Pillow) and writes `preview\worm.png` and `worm.json`, which the build copies beside the exe. The picture is the game's art, so it is not in the repository. Without it the hat box shows the hat alone. To run it without building first: `dotnet run -c Release`.
 
 To hand the app to someone who has no .NET installed, publish one self-contained exe:
 
@@ -27,7 +29,7 @@ A team is a folder. `New` makes one in a folder you pick, `Open` loads an existi
 
 - **Team bar (top):** team name (16 characters at most), author, and whether a player or the computer (level 1 to 5) plays it.
 - **Roster (left):** add, remove and reorder worms, 8 at most. Click a worm to edit it. `Team voice` shows the team's own voice lines instead.
-- **Worm (middle):** name, stats, hat, head size, and whether the worm says the team's line where it has none of its own.
+- **Worm (middle):** name, stats, hat (shown on a standing worm at the game's pixel size, following the head size), head size, and whether the worm says the team's line where it has none of its own.
 - **Image bin (right):** drop PNG files in. Drag one onto a worm in the roster, or onto the hat box, to make it that worm's hat. Delete removes the file from the team.
 - **Voice bin (right):** drop WAV files in. Drag them onto a line (jump, ow, fire, watch this, ...) of the worm or team you are editing. Double click plays a sound, Delete removes the file from the team.
 - **Volume (bottom right):** how loud sounds play in the app. It changes nothing in the team.

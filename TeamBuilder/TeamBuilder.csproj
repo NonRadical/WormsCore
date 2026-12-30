@@ -9,4 +9,7 @@
     <RootNamespace>TeamBuilder</RootNamespace>
     <NoWarn>WPF0001</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="preview\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

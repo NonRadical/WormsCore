@@ -123,10 +123,11 @@ public class Worm : Notifier {
     }
 
     public string Name { get => name; set { name = value.Length > NameLength ? value[..NameLength] : value; Raise(); team.Touch(); } }
-    public string Hat { get => hat; set { hat = value; Raise(); Raise(nameof(HatImage)); Raise(nameof(HatLabel)); team.Touch(); } }
+    public string Hat { get => hat; set { hat = value; Raise(); Raise(nameof(HatImage)); Raise(nameof(Preview)); Raise(nameof(HatLabel)); team.Touch(); } }
+    public ImageSource? Preview => WormPreview.Render(HatImage, headSize);
     public ImageSource? HatImage => team.LoadImage(hat);
     public string HatLabel => hat.Length > 0 ? hat : "drop an image here";
-    public double HeadSize { get => headSize; set { headSize = Math.Round(value, 2); Raise(); team.Touch(); } }
+    public double HeadSize { get => headSize; set { headSize = Math.Round(value, 2); Raise(); Raise(nameof(Preview)); team.Touch(); } }
     public bool FallbackToTeamVoice { get => teamVoice; set { teamVoice = value; Raise(); team.Touch(); } }
     public int Int { get => intel; set => SetStat(ref intel, value, nameof(Int)); }
     public int Str { get => str; set => SetStat(ref str, value, nameof(Str)); }
@@ -165,10 +166,65 @@ public class Worm : Notifier {
         Node["fallback_to_team_voice"] = teamVoice;
     }
 
-    public void HatFileChanged() { Raise(nameof(HatImage)); }
+    public void HatFileChanged() { Raise(nameof(HatImage)); Raise(nameof(Preview)); }
 
     static double Number(JsonNode? node, double fallback) {
         try { return node?.GetValue<double>() ?? fallback; } catch { return fallback; }
+    }
+}
+
+//The hat as the game draws it on a standing worm, when the worm's picture sits in the preview folder beside the exe (gen_preview.py).
+public static class WormPreview {
+    //The game draws a hat as a square with the head 0.4 of its width.
+    const double HeadShare = 0.4, View = 48, Margin = 4;
+    static BitmapSource? worm;
+    static double x, y, radius, tilt;
+    static bool tried;
+
+    public static bool Available { get { Load(); return worm != null; } }
+
+    static void Load() {
+        if (tried) return;
+        tried = true;
+        try {
+            string dir = Path.Combine(AppContext.BaseDirectory, "preview");
+            var place = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "worm.json")))!;
+            x = place["x"]!.GetValue<double>();
+            y = place["y"]!.GetValue<double>();
+            radius = place["radius"]!.GetValue<double>();
+            tilt = place["tilt"]!.GetValue<double>();
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.UriSource = new Uri(Path.Combine(dir, "worm.png"));
+            bitmap.EndInit();
+            bitmap.Freeze();
+            worm = bitmap;
+        }
+        catch { worm = null; }
+    }
+
+    //One picture pixel is one world pixel, as in the game; without the worm's picture the hat alone is given back.
+    public static ImageSource? Render(ImageSource? hat, double headSize) {
+        Load();
+        if (worm == null) return hat;
+        double half = radius / HeadShare * headSize;
+        int side = (int)Math.Ceiling(Math.Max(View, half * 2 + Margin * 2));
+        double left = Math.Round(side / 2.0 - x), top = Math.Round(side / 2.0 - y);
+        var visual = new System.Windows.Media.DrawingVisual();
+        RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+        using (var draw = visual.RenderOpen()) {
+            draw.PushTransform(new TranslateTransform(left, top));
+            draw.DrawImage(worm, new System.Windows.Rect(0, 0, worm.PixelWidth, worm.PixelHeight));
+            if (hat != null) {
+                draw.PushTransform(new RotateTransform(tilt, x, y));
+                draw.DrawImage(hat, new System.Windows.Rect(x - half, y - half, half * 2, half * 2));
+            }
+        }
+        var picture = new RenderTargetBitmap(side, side, 96, 96, PixelFormats.Pbgra32);
+        picture.Render(visual);
+        picture.Freeze();
+        return picture;
     }
 }
 

@@ -140,11 +140,9 @@
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
                                     <Border Style="{StaticResource Card}" Height="150" Padding="6" AllowDrop="True" Drop="Hat_Drop" DragOver="Hat_DragOver">
-                                        <Grid>
-                                            <Image Source="{Binding HatImage}" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                            <TextBlock Text="{Binding HatLabel}" VerticalAlignment="Bottom" HorizontalAlignment="Center" Opacity="0.7" TextTrimming="CharacterEllipsis"/>
-                                        </Grid>
+                                        <Image x:Name="HatPreview" Source="{Binding Preview}" RenderOptions.BitmapScalingMode="HighQuality"/>
                                     </Border>
+                                    <TextBlock Text="{Binding HatLabel}" HorizontalAlignment="Center" Opacity="0.7" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
                                     <DockPanel Margin="0,8,0,0">
                                         <TextBlock Text="Size" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="Head size, 1 = the stock head"/>
                                         <TextBlock DockPanel.Dock="Right" Width="34" TextAlignment="Right" VerticalAlignment="Center" Text="{Binding HeadSize}"/>
